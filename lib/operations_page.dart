@@ -256,6 +256,7 @@ class _OperationsPageState extends State<OperationsPage> {
                     sections: _sections,
                     selected: selected,
                     role: widget.role,
+                    showAllAccounts: _isManager,
                     displayName: widget.displayName,
                     showNotifications: widget.role == 'Pasillo',
                     onSelected: _select,
@@ -272,6 +273,7 @@ class _OperationsPageState extends State<OperationsPage> {
                     sections: _sections,
                     selected: selected,
                     role: widget.role,
+                    showAllAccounts: _isManager,
                     displayName: widget.displayName,
                     onSelected: _select,
                     onSignOut: _signOut,
@@ -441,7 +443,14 @@ class _OperationsPageState extends State<OperationsPage> {
                 ? NavigationBar(
                     selectedIndex: _sections.indexOf(selected),
                     onDestinationSelected: (index) => _select(_sections[index]),
-                    destinations: _sections.map(_destination).toList(),
+                    destinations: _sections
+                        .map(
+                          (section) => _destination(
+                            section,
+                            showAllAccounts: _isManager,
+                          ),
+                        )
+                        .toList(),
                   )
                 : null,
           );
@@ -513,7 +522,11 @@ class _OperationsPageState extends State<OperationsPage> {
         inventory: _inventory,
         onOpenSales: () => _select(_Section.sales),
       ),
-      _Section.history => _HistoryPage(inventory: _inventory),
+      _Section.history => _HistoryPage(
+        inventory: _inventory,
+        showAllAccounts: _isManager,
+        onOpenSales: () => _select(_Section.sales),
+      ),
       _Section.profile => UserProfilePage(
         displayName: widget.displayName,
         email: widget.user.email ?? '',
@@ -573,6 +586,7 @@ class _OperationsDrawer extends StatelessWidget {
     required this.sections,
     required this.selected,
     required this.role,
+    required this.showAllAccounts,
     required this.displayName,
     required this.showNotifications,
     required this.onSelected,
@@ -584,6 +598,7 @@ class _OperationsDrawer extends StatelessWidget {
   final List<_Section> sections;
   final _Section selected;
   final String role;
+  final bool showAllAccounts;
   final String displayName;
   final bool showNotifications;
   final ValueChanged<_Section> onSelected;
@@ -605,7 +620,8 @@ class _OperationsDrawer extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(28, 8, 16, 10),
           child: Text('SEDE PRINCIPAL · $displayName'),
         ),
-        for (final section in sections) _drawerDestination(section),
+        for (final section in sections)
+          _drawerDestination(section, showAllAccounts: showAllAccounts),
         if (showNotifications)
           const Padding(
             padding: EdgeInsets.fromLTRB(12, 12, 12, 0),
@@ -638,6 +654,7 @@ class _OperationsSideNav extends StatelessWidget {
     required this.sections,
     required this.selected,
     required this.role,
+    required this.showAllAccounts,
     required this.displayName,
     required this.onSelected,
     required this.onSignOut,
@@ -646,6 +663,7 @@ class _OperationsSideNav extends StatelessWidget {
   final List<_Section> sections;
   final _Section selected;
   final String role;
+  final bool showAllAccounts;
   final String displayName;
   final ValueChanged<_Section> onSelected;
   final Future<void> Function() onSignOut;
@@ -689,6 +707,7 @@ class _OperationsSideNav extends StatelessWidget {
                     for (final section in sections)
                       _NavButton(
                         section: section,
+                        showAllAccounts: showAllAccounts,
                         selected: selected == section,
                         onTap: () => onSelected(section),
                       ),
@@ -740,17 +759,22 @@ class _OperationsSideNav extends StatelessWidget {
 class _NavButton extends StatelessWidget {
   const _NavButton({
     required this.section,
+    required this.showAllAccounts,
     required this.selected,
     required this.onTap,
   });
 
   final _Section section;
+  final bool showAllAccounts;
   final bool selected;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final destination = _destination(section);
+    final destination = _destination(
+      section,
+      showAllAccounts: showAllAccounts,
+    );
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: Material(
@@ -774,7 +798,10 @@ class _NavButton extends StatelessWidget {
   }
 }
 
-NavigationDestination _destination(_Section section) {
+NavigationDestination _destination(
+  _Section section, {
+  bool showAllAccounts = false,
+}) {
   final (icon, label) = switch (section) {
     _Section.overview => (Icons.dashboard_outlined, 'Resumen'),
     _Section.products => (Icons.inventory_2_outlined, 'Productos'),
@@ -782,7 +809,10 @@ NavigationDestination _destination(_Section section) {
     _Section.purchases => (Icons.local_shipping_outlined, 'Compras'),
     _Section.sales => (Icons.point_of_sale_outlined, 'Caja y ventas'),
     _Section.reports => (Icons.bar_chart_outlined, 'Reportes'),
-    _Section.history => (Icons.history, 'Mi historial'),
+    _Section.history => (
+      Icons.history,
+      showAllAccounts ? 'Historial de todas las cuentas' : 'Mi historial',
+    ),
     _Section.profile => (Icons.person_outline, 'Perfil'),
   };
   return NavigationDestination(
@@ -792,7 +822,10 @@ NavigationDestination _destination(_Section section) {
   );
 }
 
-NavigationDrawerDestination _drawerDestination(_Section section) {
+NavigationDrawerDestination _drawerDestination(
+  _Section section, {
+  bool showAllAccounts = false,
+}) {
   final (icon, label) = switch (section) {
     _Section.overview => (Icons.dashboard_outlined, 'Resumen'),
     _Section.products => (Icons.inventory_2_outlined, 'Productos'),
@@ -800,7 +833,10 @@ NavigationDrawerDestination _drawerDestination(_Section section) {
     _Section.purchases => (Icons.local_shipping_outlined, 'Compras'),
     _Section.sales => (Icons.point_of_sale_outlined, 'Caja y ventas'),
     _Section.reports => (Icons.bar_chart_outlined, 'Reportes'),
-    _Section.history => (Icons.history, 'Mi historial'),
+    _Section.history => (
+      Icons.history,
+      showAllAccounts ? 'Historial de todas las cuentas' : 'Mi historial',
+    ),
     _Section.profile => (Icons.person_outline, 'Perfil'),
   };
   return NavigationDrawerDestination(
@@ -3777,12 +3813,25 @@ class _ReportsPage extends StatelessWidget {
 }
 
 class _HistoryPage extends StatelessWidget {
-  const _HistoryPage({required this.inventory});
+  const _HistoryPage({
+    required this.inventory,
+    required this.showAllAccounts,
+    required this.onOpenSales,
+  });
 
   final InventoryService inventory;
+  final bool showAllAccounts;
+  final VoidCallback onOpenSales;
 
   @override
   Widget build(BuildContext context) {
+    if (showAllAccounts) {
+      return _ManagementHistoryPage(
+        inventory: inventory,
+        onOpenSales: onOpenSales,
+      );
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -3861,6 +3910,339 @@ class _HistoryPage extends StatelessWidget {
     );
   }
 }
+
+class _ManagementHistoryPage extends StatelessWidget {
+  const _ManagementHistoryPage({
+    required this.inventory,
+    required this.onOpenSales,
+  });
+
+  final InventoryService inventory;
+  final VoidCallback onOpenSales;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const _PageHeading(
+          eyebrow: 'ACTIVIDAD / ADMINISTRACIÓN',
+          title: 'Historial de todas las cuentas',
+          subtitle:
+              'Ventas, inventario, compras, turnos y gestión de usuarios.',
+        ),
+        const SizedBox(height: 16),
+        StreamBuilder<List<ManagementHistoryEntry>>(
+          stream: inventory.watchManagementHistory(),
+          builder: (context, snapshot) {
+            if (snapshot.hasError) {
+              return _ErrorCard(
+                message:
+                    'No se pudo cargar el historial completo: ${snapshot.error}',
+              );
+            }
+            if (!snapshot.hasData) return const _LoadingCard();
+            final entries = snapshot.data!;
+            if (entries.isEmpty) {
+              return const _EmptyCard(
+                message: 'Todavía no hay actividad registrada en las cuentas.',
+              );
+            }
+            return Card(
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                children: [
+                  for (var index = 0; index < entries.length; index++) ...[
+                    if (index > 0) const Divider(height: 1, indent: 64),
+                    _ManagementHistoryTile(
+                      entry: entries[index],
+                      onTap: () => _openEntry(context, entries[index], entries),
+                    ),
+                  ],
+                ],
+              ),
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  Future<void> _openEntry(
+    BuildContext context,
+    ManagementHistoryEntry entry,
+    List<ManagementHistoryEntry> allEntries,
+  ) async {
+    if (entry.type == 'sale') {
+      await _openSaleReceipt(context, entry);
+      return;
+    }
+
+    final data = entry.data;
+    final details = switch (entry.type) {
+      'movement' => [
+        _historyDetail(
+          'Producto',
+          '${data['productName'] ?? 'Producto'} · ${data['sku'] ?? ''}',
+        ),
+        _historyDetail('Operación', _movementTitle(data['type'] as String?)),
+        _historyDetail('Cantidad', '${data['quantity'] ?? 0} unidades'),
+        _historyDetail(
+          'Stock',
+          '${data['beforeStock'] ?? 0} → ${data['afterStock'] ?? 0} unidades',
+        ),
+        _historyDetail('Motivo', data['reason'] as String? ?? 'Sin detalle'),
+        _historyDetail(
+          'Realizado por',
+          data['actorName'] as String? ?? 'No disponible',
+        ),
+        _historyDetail('UID', data['actorUid'] as String? ?? 'No disponible'),
+        _historyDetail('Fecha', _historyDate(entry.occurredAt)),
+      ],
+      'purchase' => [
+        _historyDetail(
+          'Producto',
+          '${data['productName'] ?? 'Producto'} · ${data['sku'] ?? ''}',
+        ),
+        _historyDetail('Cantidad', '${data['quantity'] ?? 0} unidades'),
+        _historyDetail('Costo unitario', _money(_double(data['unitCost']))),
+        _historyDetail('Total', _money(_double(data['total']))),
+        _historyDetail(
+          'Proveedor',
+          data['supplier'] as String? ?? 'No indicado',
+        ),
+        _historyDetail(
+          'Referencia',
+          data['reference'] as String? ?? 'No indicada',
+        ),
+        _historyDetail(
+          'Registrado por',
+          data['createdByName'] as String? ?? 'No disponible',
+        ),
+        _historyDetail('UID', data['createdBy'] as String? ?? 'No disponible'),
+        _historyDetail('Fecha', _historyDate(entry.occurredAt)),
+      ],
+      'account' => [
+        _historyDetail('Acción', _accountAction(data['action'] as String?)),
+        _historyDetail(
+          'Realizado por',
+          data['actorEmail'] as String? ?? 'No disponible',
+        ),
+        _historyDetail(
+          'Cuenta afectada',
+          data['targetUid'] as String? ?? 'No disponible',
+        ),
+        _historyDetail('Rol', data['targetRole'] as String? ?? 'No disponible'),
+        _historyDetail('Fecha', _historyDate(entry.occurredAt)),
+      ],
+      'cashShift' => [
+        _historyDetail(
+          'Cajero',
+          data['cashierName'] as String? ?? 'No disponible',
+        ),
+        _historyDetail('Estado', data['status'] as String? ?? 'No disponible'),
+        _historyDetail('Fondo inicial', _money(_double(data['openingCash']))),
+        _historyDetail(
+          'Efectivo contado',
+          _money(_double(data['countedCash'])),
+        ),
+        _historyDetail('Apertura', _historyDate(_dateFrom(data['openedAt']))),
+        _historyDetail('Cierre', _historyDate(entry.occurredAt)),
+        _historyDetail(
+          'UID de caja',
+          data['cashierUid'] as String? ?? 'No disponible',
+        ),
+      ],
+      _ => [_historyDetail('Fecha', _historyDate(entry.occurredAt))],
+    };
+
+    ManagementHistoryEntry? linkedSale;
+    final linkedSaleId = data['saleId'];
+    if (linkedSaleId is String) {
+      for (final candidate in allEntries) {
+        if (candidate.type == 'sale' && candidate.id == linkedSaleId) {
+          linkedSale = candidate;
+          break;
+        }
+      }
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(_historyTitle(entry)),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: details,
+          ),
+        ),
+        actions: [
+          if (linkedSale != null)
+            TextButton(
+              onPressed: () async {
+                Navigator.of(dialogContext).pop();
+                await _openSaleReceipt(context, linkedSale!);
+              },
+              child: const Text('Ver comprobante'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Cerrar'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openSaleReceipt(
+    BuildContext context,
+    ManagementHistoryEntry entry,
+  ) async {
+    final data = entry.data;
+    final total = _double(data['total']);
+    final rawItems = data['items'];
+    final items = rawItems is List
+        ? rawItems.whereType<Map<String, dynamic>>().toList()
+        : <Map<String, dynamic>>[];
+    final action = await showSaleReceipt(
+      context,
+      saleId: entry.id,
+      items: items,
+      total: total,
+      paymentMethod: data['paymentMethod'] as String? ?? 'No especificado',
+      amountReceived: _double(data['amountReceived'] ?? total),
+      changeDue: _double(data['changeDue']),
+      sellerName: data['createdByName'] as String? ?? '',
+      occurredAt: entry.occurredAt,
+    );
+    if (action == SaleReceiptAction.newSale) onOpenSales();
+  }
+}
+
+class _ManagementHistoryTile extends StatelessWidget {
+  const _ManagementHistoryTile({required this.entry, required this.onTap});
+
+  final ManagementHistoryEntry entry;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final data = entry.data;
+    final actor = switch (entry.type) {
+      'sale' => data['createdByName'] as String? ?? 'Cuenta',
+      'purchase' => data['createdByName'] as String? ?? 'Cuenta',
+      'movement' => data['actorName'] as String? ?? 'Cuenta',
+      'account' => data['actorEmail'] as String? ?? 'Administración',
+      'cashShift' => data['cashierName'] as String? ?? 'Caja',
+      _ => 'Cuenta',
+    };
+    final summary = switch (entry.type) {
+      'sale' =>
+        '${_historyItemCount(data['items'])} artículos · ${_money(_double(data['total']))}',
+      'movement' =>
+        '${data['reason'] ?? _movementTitle(data['type'] as String?)} · ${data['beforeStock'] ?? 0} → ${data['afterStock'] ?? 0} u.',
+      'purchase' =>
+        '${data['quantity'] ?? 0} unidades · ${_money(_double(data['total']))}',
+      'account' =>
+        '${_accountAction(data['action'] as String?)} · ${data['targetRole'] ?? ''}',
+      'cashShift' =>
+        'Turno cerrado · contado ${_money(_double(data['countedCash']))}',
+      _ => '',
+    };
+
+    return ListTile(
+      onTap: onTap,
+      leading: CircleAvatar(
+        backgroundColor: const Color(0xFFE5F4ED),
+        child: Icon(_historyIcon(entry), color: _green),
+      ),
+      title: Text(_historyTitle(entry)),
+      subtitle: Text(
+        '$actor · ${_historyDate(entry.occurredAt)}\n$summary',
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
+      isThreeLine: true,
+      trailing: const Icon(Icons.chevron_right),
+    );
+  }
+}
+
+Widget _historyDetail(String label, String value) {
+  return Padding(
+    padding: const EdgeInsets.only(bottom: 9),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: 112,
+          child: Text(
+            label,
+            style: const TextStyle(color: _muted, fontSize: 12),
+          ),
+        ),
+        Expanded(
+          child: Text(
+            value,
+            style: const TextStyle(color: _ink, fontWeight: FontWeight.w600),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+String _historyTitle(ManagementHistoryEntry entry) {
+  final data = entry.data;
+  return switch (entry.type) {
+    'sale' =>
+      'Comprobante · ${entry.id.substring(0, entry.id.length < 8 ? entry.id.length : 8).toUpperCase()}',
+    'movement' =>
+      '${_movementTitle(data['type'] as String?)} · ${data['productName'] ?? 'Producto'}',
+    'purchase' => 'Compra recibida · ${data['productName'] ?? 'Producto'}',
+    'account' => _accountAction(data['action'] as String?),
+    'cashShift' => 'Cierre de turno · ${data['cashierName'] ?? 'Caja'}',
+    _ => 'Actividad',
+  };
+}
+
+IconData _historyIcon(ManagementHistoryEntry entry) {
+  return switch (entry.type) {
+    'sale' => Icons.receipt_long_outlined,
+    'movement' => Icons.inventory_2_outlined,
+    'purchase' => Icons.local_shipping_outlined,
+    'account' => Icons.manage_accounts_outlined,
+    'cashShift' => Icons.point_of_sale_outlined,
+    _ => Icons.history,
+  };
+}
+
+String _movementTitle(String? type) => switch (type) {
+  'sale' => 'Venta / salida',
+  'entry' => 'Entrada de stock',
+  'exit' => 'Salida de stock',
+  'adjustment' => 'Ajuste de inventario',
+  'purchase' => 'Ingreso por compra',
+  _ => 'Movimiento de stock',
+};
+
+String _accountAction(String? action) => switch (action) {
+  'user_created' => 'Cuenta creada',
+  'user_activated' => 'Cuenta activada',
+  'user_deactivated' => 'Cuenta desactivada',
+  _ => 'Gestión de cuenta',
+};
+
+int _historyItemCount(Object? rawItems) =>
+    rawItems is List ? rawItems.length : 0;
+
+DateTime? _dateFrom(Object? value) =>
+    value is Timestamp ? value.toDate() : null;
+
+String _historyDate(DateTime? date) =>
+    date == null ? 'Fecha no disponible' : _formatDateTime(date.toLocal());
 
 class _SalesReport extends StatelessWidget {
   const _SalesReport({required this.inventory});

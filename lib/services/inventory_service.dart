@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_storage/firebase_storage.dart';
@@ -114,6 +116,88 @@ class InventoryService {
         .limit(100)
         .snapshots()
         .map((snapshot) => snapshot.docs);
+  }
+
+  Stream<List<ManagementHistoryEntry>> watchManagementHistory() {
+    final controller = StreamController<List<ManagementHistoryEntry>>();
+    final snapshotsByType = <String, List<ManagementHistoryEntry>>{};
+    final subscriptions = <StreamSubscription<dynamic>>[];
+    const sourceCount = 5;
+
+    void emitIfReady() {
+      if (snapshotsByType.length != sourceCount || controller.isClosed) return;
+      final entries = snapshotsByType.values.expand((items) => items).toList()
+        ..sort(
+          (a, b) => (b.occurredAt ?? DateTime(1970)).compareTo(
+            a.occurredAt ?? DateTime(1970),
+          ),
+        );
+      controller.add(entries);
+    }
+
+    void watch(
+      String type,
+      Query<Map<String, dynamic>> query, {
+      String timestampField = 'occurredAt',
+    }) {
+      subscriptions.add(
+        query.snapshots().listen(
+          (snapshot) {
+            snapshotsByType[type] = [
+              for (final document in snapshot.docs)
+                ManagementHistoryEntry(
+                  type: type,
+                  id: document.id,
+                  data: document.data(),
+                  occurredAt: (document.data()[timestampField] as Timestamp?)
+                      ?.toDate(),
+                ),
+            ];
+            emitIfReady();
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            if (!controller.isClosed) controller.addError(error, stackTrace);
+          },
+        ),
+      );
+    }
+
+    watch(
+      'sale',
+      _firestore.collection('sales').orderBy('occurredAt', descending: true),
+    );
+    watch(
+      'movement',
+      _firestore
+          .collection('stockMovements')
+          .orderBy('occurredAt', descending: true),
+    );
+    watch(
+      'purchase',
+      _firestore
+          .collection('purchases')
+          .orderBy('occurredAt', descending: true),
+    );
+    watch(
+      'account',
+      _firestore
+          .collection('auditLogs')
+          .orderBy('occurredAt', descending: true),
+    );
+    watch(
+      'cashShift',
+      _firestore
+          .collection('cashShiftHistory')
+          .orderBy('closedAt', descending: true),
+      timestampField: 'closedAt',
+    );
+
+    controller.onCancel = () async {
+      await Future.wait(
+        subscriptions.map((subscription) => subscription.cancel()),
+      );
+    };
+    return controller.stream;
   }
 
   Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
@@ -519,6 +603,20 @@ class SaleLine {
 
   final Product product;
   final int quantity;
+}
+
+class ManagementHistoryEntry {
+  const ManagementHistoryEntry({
+    required this.type,
+    required this.id,
+    required this.data,
+    required this.occurredAt,
+  });
+
+  final String type;
+  final String id;
+  final Map<String, dynamic> data;
+  final DateTime? occurredAt;
 }
 
 class RegisteredSale {
