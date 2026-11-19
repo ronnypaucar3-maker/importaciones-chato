@@ -771,10 +771,7 @@ class _NavButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final destination = _destination(
-      section,
-      showAllAccounts: showAllAccounts,
-    );
+    final destination = _destination(section, showAllAccounts: showAllAccounts);
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: Material(
@@ -4165,7 +4162,15 @@ class _ManagementHistoryTile extends StatelessWidget {
         overflow: TextOverflow.ellipsis,
       ),
       isThreeLine: true,
-      trailing: const Icon(Icons.chevron_right),
+      trailing: TextButton.icon(
+        onPressed: onTap,
+        icon: Icon(
+          entry.type == 'sale'
+              ? Icons.receipt_long_outlined
+              : Icons.info_outline,
+        ),
+        label: Text(entry.type == 'sale' ? 'Ver boleta' : 'Ver detalles'),
+      ),
     );
   }
 }
@@ -4198,7 +4203,7 @@ String _historyTitle(ManagementHistoryEntry entry) {
   final data = entry.data;
   return switch (entry.type) {
     'sale' =>
-      'Comprobante · ${entry.id.substring(0, entry.id.length < 8 ? entry.id.length : 8).toUpperCase()}',
+      'Venta · Boleta · ${entry.id.substring(0, entry.id.length < 8 ? entry.id.length : 8).toUpperCase()}',
     'movement' =>
       '${_movementTitle(data['type'] as String?)} · ${data['productName'] ?? 'Producto'}',
     'purchase' => 'Compra recibida · ${data['productName'] ?? 'Producto'}',
