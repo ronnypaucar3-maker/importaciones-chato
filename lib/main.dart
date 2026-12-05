@@ -1,12 +1,15 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 
-import 'firebase_config.dart';
-import 'login_page.dart';
-import 'loading_page.dart';
-import 'operations_page.dart';
+import 'core/controllers/auth_controller.dart';
+import 'core/config/firebase_config.dart';
+import 'core/controllers/session_controller.dart';
+import 'core/models/user_profile.dart';
+import 'core/services/user_profile_service.dart';
+import 'core/widgets/loading_page.dart';
+import 'features/auth/views/login_page.dart';
+import 'features/operations/views/operations_page.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -41,10 +44,11 @@ class ImportacionesChatoApp extends StatelessWidget {
         ),
         cardTheme: CardThemeData(
           color: Colors.white,
-          elevation: 0,
+          elevation: 1,
+          shadowColor: const Color(0x1407382D),
           shape: RoundedRectangleBorder(
             side: const BorderSide(color: Color(0xFFDCE7E1)),
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(16),
           ),
         ),
         inputDecorationTheme: InputDecorationTheme(
@@ -58,10 +62,49 @@ class ImportacionesChatoApp extends StatelessWidget {
             borderRadius: BorderRadius.circular(10),
             borderSide: const BorderSide(color: Color(0xFFDCE7E1)),
           ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: const BorderSide(color: green, width: 1.5),
+          ),
           contentPadding: const EdgeInsets.symmetric(
             horizontal: 14,
             vertical: 13,
           ),
+        ),
+        filledButtonTheme: FilledButtonThemeData(
+          style: FilledButton.styleFrom(
+            backgroundColor: green,
+            foregroundColor: Colors.white,
+            minimumSize: const Size(48, 48),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+        ),
+        navigationBarTheme: NavigationBarThemeData(
+          height: 68,
+          backgroundColor: Colors.white,
+          indicatorColor: const Color(0xFFDDF1E8),
+          labelTextStyle: WidgetStateProperty.resolveWith(
+            (states) => TextStyle(
+              color: states.contains(WidgetState.selected) ? green : forest,
+              fontSize: 12,
+              fontWeight: states.contains(WidgetState.selected)
+                  ? FontWeight.w700
+                  : FontWeight.w500,
+            ),
+          ),
+        ),
+        dialogTheme: DialogThemeData(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+        ),
+        snackBarTheme: const SnackBarThemeData(
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: forest,
+          contentTextStyle: TextStyle(color: Colors.white),
         ),
       ),
       home: FirebaseBootstrap(
@@ -128,12 +171,27 @@ class _FirebaseBootstrapState extends State<FirebaseBootstrap> {
 }
 
 class AuthenticationGate extends StatelessWidget {
-  const AuthenticationGate({super.key});
+  const AuthenticationGate({
+    this.authController,
+    this.sessionController,
+    this.userProfiles,
+    super.key,
+  });
+
+  final AuthController? authController;
+  final SessionController? sessionController;
+  final UserProfileOperations? userProfiles;
 
   @override
   Widget build(BuildContext context) {
+    final controller =
+        sessionController ??
+        SessionController(
+          authController: authController,
+          userProfiles: userProfiles,
+        );
     return StreamBuilder<User?>(
-      stream: FirebaseAuth.instance.authStateChanges(),
+      stream: controller.authStateChanges(),
       builder: (context, authSnapshot) {
         if (authSnapshot.hasError) {
           return SetupErrorPage(
@@ -148,18 +206,15 @@ class AuthenticationGate extends StatelessWidget {
         }
 
         final user = authSnapshot.data!;
-        return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-          stream: FirebaseFirestore.instance
-              .collection('users')
-              .doc(user.uid)
-              .snapshots(),
+        return StreamBuilder<UserProfile?>(
+          stream: controller.watchProfile(user.uid),
           builder: (context, profileSnapshot) {
             if (profileSnapshot.hasError) {
               final error = profileSnapshot.error;
               return AccessNoticePage(
                 title: 'No se pudo validar tu perfil',
                 message: _profileReadErrorMessage(error),
-                onSignOut: FirebaseAuth.instance.signOut,
+                onSignOut: controller.signOut,
               );
             }
             if (!profileSnapshot.hasData) {
@@ -167,30 +222,23 @@ class AuthenticationGate extends StatelessWidget {
             }
 
             final profile = profileSnapshot.data;
-            final data = profile?.data();
-            final role = data?['role'];
-            if (profile == null ||
-                !profile.exists ||
-                data?['active'] != true ||
-                role is! String ||
-                !const {
-                  'Administrador',
-                  'Gerente',
-                  'Caja',
-                  'Pasillo',
-                }.contains(role)) {
+            if (!SessionController.canAccessApplication(profile)) {
               return AccessNoticePage(
                 title: 'Tu cuenta aún no tiene acceso operativo',
-                message: 'Un responsable debe crear un perfil activo en Firestore y asignar un rol autorizado. No hay registro público ni selección de roles en la aplicación.',
-                onSignOut: FirebaseAuth.instance.signOut,
+                message: profile != null && !profile.serverVerified
+                    ? 'Conéctate a internet para validar tu perfil en Firebase. Mientras no pueda comprobarse, la aplicación no abrirá los módulos.'
+                    : profile != null && (profile.deleted || !profile.active)
+                    ? 'El perfil está inactivo o fue retirado del sistema. La cuenta se conserva en Firebase Authentication, pero no tiene acceso a los módulos.'
+                    : 'Un responsable debe crear un perfil activo en Firestore y asignar un rol autorizado. No hay registro público ni selección de roles en la aplicación.',
+                onSignOut: controller.signOut,
               );
             }
 
             return OperationsPage(
               user: user,
-              role: role,
-              displayName:
-                  (data?['displayName'] as String?) ?? user.email ?? 'Admin',
+              role: profile!.role!,
+              displayName: profile.displayName ?? user.email ?? 'Admin',
+              authController: controller.authController,
             );
           },
         );

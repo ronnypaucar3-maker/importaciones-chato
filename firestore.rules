@@ -9,18 +9,44 @@ service cloud.firestore {
       return /databases/$(database)/documents/users/$(request.auth.uid);
     }
 
+    function currentUserProfile() {
+      let path = signedIn() ? profilePath() : null;
+      let profileExists = path != null && exists(path);
+      return profileExists ? get(path).data : null;
+    }
+
+    function isActiveProfile(profile) {
+      return profile != null
+        && profile.active == true
+        && profile.get('deleted', false) == false
+        && profile.role
+          in ['Administrador', 'Gerente General', 'Gerente', 'Caja', 'Pasillo'];
+    }
+
     function activeUser() {
-      return signedIn()
-        && exists(profilePath())
-        && get(profilePath()).data.active == true;
+      let profile = currentUserProfile();
+      return isActiveProfile(profile);
     }
 
     function hasRole(role) {
-      return activeUser() && get(profilePath()).data.role == role;
+      let profile = currentUserProfile();
+      return isActiveProfile(profile) && profile.role == role;
+    }
+
+    function canonicalRole(role) {
+      return role == 'Gerente' ? 'Gerente General' : role;
+    }
+
+    function managerRole() {
+      let profile = currentUserProfile();
+      return isActiveProfile(profile)
+        && profile.role in ['Gerente General', 'Gerente'];
     }
 
     function managementRole() {
-      return hasRole('Administrador') || hasRole('Gerente');
+      let profile = currentUserProfile();
+      return isActiveProfile(profile)
+        && profile.role in ['Administrador', 'Gerente General', 'Gerente'];
     }
 
     function productPath(productId) {
@@ -31,8 +57,44 @@ service cloud.firestore {
       return /databases/$(database)/documents/stockMovements/$(movementId);
     }
 
-    function cashShiftPath(cashierUid) {
-      return /databases/$(database)/documents/cashShifts/$(cashierUid);
+    function orderPath(orderId) {
+      return /databases/$(database)/documents/purchaseOrders/$(orderId);
+    }
+
+    function orderCostPath(orderId) {
+      return /databases/$(database)/documents/purchaseOrderCosts/$(orderId);
+    }
+
+    function adjustmentPath(requestId) {
+      return /databases/$(database)/documents/stockAdjustmentRequests/$(requestId);
+    }
+
+    function receiptPath(receiptId) {
+      return /databases/$(database)/documents/warehouseReceipts/$(receiptId);
+    }
+
+    function locationPath(locationId) {
+      return /databases/$(database)/documents/warehouseLocations/$(locationId);
+    }
+
+    function warehouseStockPath(locationId, productId) {
+      return /databases/$(database)/documents/warehouseStocks/$(locationId + '_' + productId);
+    }
+
+    function warehouseTransferPath(transferId) {
+      return /databases/$(database)/documents/warehouseTransfers/$(transferId);
+    }
+
+    function lotReconciliationPath(reconciliationId) {
+      return /databases/$(database)/documents/lotReconciliations/$(reconciliationId);
+    }
+
+    function inventoryControlPath(productId) {
+      return /databases/$(database)/documents/inventoryControl/$(productId);
+    }
+
+    function warehouseLotBalancePath(receiptId, locationId) {
+      return /databases/$(database)/documents/warehouseLotBalances/$(receiptId + '__' + locationId);
     }
 
     function validInitialMovement(productId, movementId) {
@@ -50,11 +112,23 @@ service cloud.firestore {
     function validStockUpdate(productId, allowedTypes) {
       let movementId = request.resource.data.lastMovementId;
       return request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['stock', 'lastMovementId', 'updatedAt', 'updatedBy'])
+          .hasOnly([
+            'stock',
+            'lotTrackedStock',
+            'lastMovementId',
+            'updatedAt',
+            'updatedBy'
+          ])
         && request.resource.data.stock is int
         && request.resource.data.stock >= 0
+        && validLotTrackedStockUpdate(productId, movementId)
         && request.resource.data.updatedAt == request.time
         && request.resource.data.updatedBy == request.auth.uid
+        && validInventoryControlAdvance(
+          productId,
+          movementId,
+          'lastMovementId'
+        )
         && movementId is string
         && existsAfter(movementPath(movementId))
         && getAfter(movementPath(movementId)).data.productId == productId
@@ -65,6 +139,230 @@ service cloud.firestore {
         && getAfter(movementPath(movementId)).data.actorUid == request.auth.uid
         && getAfter(movementPath(movementId)).data.occurredAt == request.time
         && getAfter(movementPath(movementId)).data.type in allowedTypes;
+    }
+
+    function validInventoryControlAdvance(
+      productId,
+      operationId,
+      pointerField
+    ) {
+      let path = inventoryControlPath(productId);
+      let existed = exists(path);
+      let previous = existed ? get(path).data : null;
+      let next = getAfter(path).data;
+      let previousRevision = existed ? previous.revision : 0;
+      return operationId is string
+        && existsAfter(path)
+        && (!existed || (
+          previous.productId == productId
+          && previous.revision is int
+          && previous.activeReconciliationId == null
+        ))
+        && next.productId == productId
+        && next.revision is int
+        && next.revision == previousRevision + 1
+        && next.activeReconciliationId == null
+        && next.updatedBy == request.auth.uid
+        && next.updatedAt == request.time
+        && next[pointerField] == operationId;
+    }
+
+    function validInitialInventoryControl(productId) {
+      return hasRole('Administrador')
+        && !exists(productPath(productId))
+        && existsAfter(productPath(productId))
+        && request.resource.data.productId == productId
+        && request.resource.data.revision == 0
+        && request.resource.data.activeReconciliationId == null
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time
+        && (
+          getAfter(productPath(productId)).data.stock == 0
+          || request.resource.data.lastMovementId
+            == getAfter(productPath(productId)).data.lastMovementId
+        );
+    }
+
+    function validInventoryControlSubmission(productId) {
+      let reconciliationId =
+        request.resource.data.activeReconciliationId;
+      let controlPath = inventoryControlPath(productId);
+      let existed = exists(controlPath);
+      let previous = existed ? get(controlPath).data : null;
+      let reconciliation =
+        getAfter(lotReconciliationPath(reconciliationId)).data;
+      return hasRole('Pasillo')
+        && reconciliationId is string
+        && existsAfter(lotReconciliationPath(reconciliationId))
+        && reconciliation.status == 'pending'
+        && reconciliation.productId == productId
+        && reconciliation.createdBy == request.auth.uid
+        && reconciliation.inventoryRevision
+          == (existed ? previous.revision : 0)
+        && (!existed || (
+          previous.productId == productId
+          && previous.activeReconciliationId == null
+        ))
+        && request.resource.data.productId == productId
+        && request.resource.data.revision
+          == (existed ? previous.revision : 0)
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time
+        && (
+          existed
+          || request.resource.data.createdAt == request.time
+        );
+    }
+
+    function validInventoryControlRelease(productId) {
+      let previous = resource.data;
+      let reconciliationId = previous.activeReconciliationId;
+      let reconciliation =
+        getAfter(lotReconciliationPath(reconciliationId)).data;
+      return hasRole('Administrador')
+        && reconciliationId is string
+        && existsAfter(lotReconciliationPath(reconciliationId))
+        && reconciliation.productId == productId
+        && reconciliation.status == 'rejected'
+        && reconciliation.reviewedBy == request.auth.uid
+        && request.resource.data.productId == productId
+        && request.resource.data.revision == previous.revision
+        && request.resource.data.activeReconciliationId == null
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    function validInventoryControlOperation(productId) {
+      let movementId = request.resource.data.lastMovementId;
+      let transferId = request.resource.data.lastTransferId;
+      return (
+        movementId is string
+        && !exists(movementPath(movementId))
+        && existsAfter(movementPath(movementId))
+        && getAfter(movementPath(movementId)).data.productId == productId
+        && validInventoryControlAdvance(
+          productId,
+          movementId,
+          'lastMovementId'
+        )
+      ) || (
+        transferId is string
+        && !exists(warehouseTransferPath(transferId))
+        && existsAfter(warehouseTransferPath(transferId))
+        && getAfter(warehouseTransferPath(transferId)).data.productId
+          == productId
+        && validInventoryControlAdvance(
+          productId,
+          transferId,
+          'lastTransferId'
+        )
+      );
+    }
+
+    function validInventoryControlReconciliationApproval(productId) {
+      let movementId = request.resource.data.lastMovementId;
+      let movement = getAfter(movementPath(movementId)).data;
+      let reconciliationId = request.resource.data.lastReconciliationId;
+      let reconciliation =
+        getAfter(lotReconciliationPath(reconciliationId)).data;
+      let controlAfter = getAfter(inventoryControlPath(productId)).data;
+      return hasRole('Administrador')
+        && movementId is string
+        && reconciliationId is string
+        && existsAfter(movementPath(movementId))
+        && existsAfter(lotReconciliationPath(reconciliationId))
+        && movement.type == 'lot_reconciliation'
+        && movement.productId == productId
+        && movement.reconciliationId == reconciliationId
+        && reconciliation.status == 'approved'
+        && reconciliation.productId == productId
+        && reconciliation.movementId == movementId
+        && resource.data.activeReconciliationId == reconciliationId
+        && controlAfter.activeReconciliationId == null
+        && controlAfter.revision == resource.data.revision + 1
+        && controlAfter.updatedBy == request.auth.uid
+        && controlAfter.updatedAt == request.time
+        && controlAfter.lastMovementId == movementId
+        && controlAfter.lastReconciliationId == reconciliationId;
+    }
+
+    function validLotTrackedStockUpdate(productId, movementId) {
+      let movement = getAfter(movementPath(movementId)).data;
+      let hasPreviousTracked = resource.data.keys()
+        .hasAny(['lotTrackedStock']);
+      let hasNextTracked = request.resource.data.keys()
+        .hasAny(['lotTrackedStock']);
+      let previousTracked = resource.data.get('lotTrackedStock', null);
+      let nextTracked = request.resource.data.get('lotTrackedStock', null);
+      let receiptId = movement.get('receiptId', null);
+      return (
+        hasPreviousTracked
+        && hasNextTracked
+        && previousTracked is int
+        && nextTracked is int
+        && previousTracked >= 0
+        && previousTracked <= resource.data.stock
+        && nextTracked >= 0
+        && nextTracked <= request.resource.data.stock
+        && (
+          (
+            receiptId is string
+            && existsAfter(receiptPath(receiptId))
+            && nextTracked == previousTracked + movement.quantity
+          )
+          || (
+            receiptId == null
+            && nextTracked == previousTracked
+          )
+        )
+      ) || (
+        !hasPreviousTracked
+        && !hasNextTracked
+        && receiptId == null
+      ) || (
+        !hasPreviousTracked
+        && hasNextTracked
+        && nextTracked is int
+        && nextTracked == movement.quantity
+        && nextTracked <= request.resource.data.stock
+        && receiptId is string
+        && existsAfter(receiptPath(receiptId))
+      );
+    }
+
+    function validApprovedAdjustment(productId, movement, movementId) {
+      let requestId = movement.adjustmentRequestId;
+      let adjustment = getAfter(adjustmentPath(requestId)).data;
+      return managerRole()
+        && requestId is string
+        && existsAfter(adjustmentPath(requestId))
+        && adjustment.status == 'approved'
+        && adjustment.reviewedBy == request.auth.uid
+        && adjustment.productId == productId
+        && adjustment.beforeStock == movement.beforeStock
+        && adjustment.requestedStock == movement.afterStock
+        && adjustment.movementId == movementId;
+    }
+
+    function validWarehouseReceiptMovement(productId, movement) {
+      let receiptId = movement.receiptId;
+      let receipt = getAfter(receiptPath(receiptId)).data;
+      return receiptId is string
+        && existsAfter(receiptPath(receiptId))
+        && receipt.productId == productId
+        && receipt.actorUid == request.auth.uid
+        && receipt.quantity == movement.quantity
+        && receipt.stockBefore == movement.beforeStock
+        && receipt.stockAfter == movement.afterStock;
+    }
+
+    function validWarehouseReceiptStockUpdate(productId) {
+      let movementId = request.resource.data.lastMovementId;
+      let movement = getAfter(movementPath(movementId)).data;
+      return validStockUpdate(productId, ['entry'])
+        && validWarehouseReceiptMovement(productId, movement);
     }
 
     function validMovementCreate(productId, movementId) {
@@ -79,10 +377,18 @@ service cloud.firestore {
           'beforeStock',
           'afterStock',
           'reason',
-          'saleId',
           'purchaseId',
+          'receiptId',
+          'adjustmentRequestId',
+          'reconciliationId',
+          'unlocatedAddition',
+          'unlocatedReduction',
+          'locationReductions',
+          'locationReductionTotal',
+          'locationAllocations',
           'actorUid',
           'actorName',
+          'actorRole',
           'occurredAt'
         ])
         && request.resource.data.productId == productId
@@ -92,7 +398,13 @@ service cloud.firestore {
         && request.resource.data.afterStock is int
         && request.resource.data.afterStock >= 0
         && request.resource.data.type
-          in ['entry', 'exit', 'adjustment', 'purchase', 'sale']
+          in [
+            'entry',
+            'exit',
+            'adjustment',
+            'purchase',
+            'lot_reconciliation'
+          ]
         && (
           (
             request.resource.data.type in ['entry', 'purchase']
@@ -102,7 +414,7 @@ service cloud.firestore {
                 + request.resource.data.quantity
           )
           || (
-            request.resource.data.type in ['exit', 'sale']
+            request.resource.data.type == 'exit'
             && request.resource.data.beforeStock
               >= request.resource.data.quantity
             && request.resource.data.afterStock
@@ -121,10 +433,87 @@ service cloud.firestore {
                     - request.resource.data.afterStock
               )
           )
+          || (
+            request.resource.data.type == 'lot_reconciliation'
+            && request.resource.data.quantity == 0
+            && request.resource.data.beforeStock
+              == request.resource.data.afterStock
+          )
         )
         && request.resource.data.reason is string
         && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.actorName is string
+        && request.resource.data.actorRole
+          == canonicalRole(get(profilePath()).data.role)
         && request.resource.data.occurredAt == request.time
+        && (
+          request.resource.data.type == 'lot_reconciliation'
+          || !request.resource.data.keys().hasAny(['locationAllocations'])
+        )
+        && request.resource.data.unlocatedAddition is int
+        && request.resource.data.unlocatedAddition >= 0
+        && request.resource.data.unlocatedReduction is int
+        && request.resource.data.unlocatedReduction >= 0
+        && request.resource.data.locationReductions is map
+        && request.resource.data.locationReductionTotal is int
+        && request.resource.data.locationReductionTotal >= 0
+        && (
+          (
+            request.resource.data.get('receiptId', null) is string
+            && request.resource.data.unlocatedAddition == 0
+            && request.resource.data.unlocatedReduction == 0
+            && request.resource.data.locationReductions.keys().size() == 0
+            && request.resource.data.locationReductionTotal == 0
+          )
+          || (
+            request.resource.data.get('receiptId', null) == null
+            && (
+              (
+                request.resource.data.type in ['entry', 'purchase']
+                && request.resource.data.unlocatedAddition
+                  == request.resource.data.quantity
+                && request.resource.data.unlocatedReduction == 0
+                && request.resource.data.locationReductions.keys().size() == 0
+                && request.resource.data.locationReductionTotal == 0
+              )
+              || (
+                request.resource.data.type == 'exit'
+                && request.resource.data.unlocatedAddition == 0
+                && request.resource.data.unlocatedReduction
+                  + request.resource.data.locationReductionTotal
+                  == request.resource.data.quantity
+              )
+              || (
+                request.resource.data.type == 'adjustment'
+                && (
+                  (
+                    request.resource.data.afterStock
+                      > request.resource.data.beforeStock
+                    && request.resource.data.unlocatedAddition
+                      == request.resource.data.quantity
+                    && request.resource.data.unlocatedReduction == 0
+                    && request.resource.data.locationReductions.keys().size() == 0
+                    && request.resource.data.locationReductionTotal == 0
+                  )
+                  || (
+                    request.resource.data.afterStock
+                      < request.resource.data.beforeStock
+                    && request.resource.data.unlocatedAddition == 0
+                    && request.resource.data.unlocatedReduction
+                      + request.resource.data.locationReductionTotal
+                      == request.resource.data.quantity
+                  )
+                )
+              )
+              || (
+                request.resource.data.type == 'lot_reconciliation'
+                && request.resource.data.quantity == 0
+                && request.resource.data.beforeStock
+                  == request.resource.data.afterStock
+              )
+            )
+          )
+        )
         && productAfter.stock == request.resource.data.afterStock
         && productAfter.lastMovementId == movementId
         && (
@@ -135,40 +524,46 @@ service cloud.firestore {
           )
           || (
             !existingProduct
-            && managementRole()
+            && hasRole('Administrador')
             && request.resource.data.type == 'entry'
             && request.resource.data.beforeStock == 0
           )
         )
         && (
-          managementRole()
-          || (
-            hasRole('Pasillo')
-            && request.resource.data.type in ['entry', 'exit', 'adjustment']
+          (
+            hasRole('Administrador')
+            && request.resource.data.type in ['entry', 'exit', 'purchase']
           )
           || (
-            hasRole('Caja')
-            && request.resource.data.type == 'sale'
+            managerRole()
+            && request.resource.data.type == 'adjustment'
+            && validApprovedAdjustment(
+              productId,
+              request.resource.data,
+              movementId
+            )
+          )
+          || (
+            hasRole('Administrador')
+            &&
+            request.resource.data.type == 'lot_reconciliation'
+            && validLotReconciliationMovement(productId, movementId)
+          )
+          || (
+            hasRole('Pasillo')
+            && request.resource.data.type == 'entry'
+            && validWarehouseReceiptMovement(
+              productId,
+              request.resource.data
+            )
           )
         )
         && (
-          request.resource.data.type != 'sale'
-          || (
-            request.resource.data.saleId is string
-            && existsAfter(/databases/$(database)/documents/sales/$(request.resource.data.saleId))
-            && getAfter(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data.createdBy
-              == request.auth.uid
-            && getAfter(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data.items.hasAny([
-              {
-                'productId': productId,
-                'sku': productAfter.sku,
-                'name': productAfter.name,
-                'quantity': request.resource.data.quantity,
-                'unitPrice': productAfter.price,
-                'subtotal': productAfter.price
-                  * request.resource.data.quantity
-              }
-            ])
+          request.resource.data.type != 'adjustment'
+          || validApprovedAdjustment(
+            productId,
+            request.resource.data,
+            movementId
           )
         )
         && (
@@ -190,8 +585,924 @@ service cloud.firestore {
         );
     }
 
+    function validWarehouseReceipt(receiptId) {
+      let orderId = request.resource.data.orderId;
+      let productId = request.resource.data.productId;
+      let locationId = request.resource.data.locationId;
+      let orderBefore = get(orderPath(orderId)).data;
+      let orderAfter = getAfter(orderPath(orderId)).data;
+      let productBefore = get(productPath(productId)).data;
+      let productAfter = getAfter(productPath(productId)).data;
+      let movementId = productAfter.lastMovementId;
+      let movement = getAfter(movementPath(movementId)).data;
+      let lotBalance = getAfter(
+        warehouseLotBalancePath(receiptId, locationId)
+      ).data;
+      return request.resource.data.keys().hasOnly([
+          'receiptId',
+          'deliveryDocument',
+          'purchaseId',
+          'orderId',
+          'orderNumber',
+          'productId',
+          'productName',
+          'sku',
+          'supplier',
+          'quantity',
+          'lotCode',
+          'expirationDate',
+          'locationId',
+          'locationCode',
+          'locationName',
+          'stockBefore',
+          'stockAfter',
+          'actorUid',
+          'actorName',
+          'receivedAt'
+        ])
+        && request.resource.data.receiptId == receiptId
+        && request.resource.data.deliveryDocument is string
+        && request.resource.data.deliveryDocument.size() > 0
+        && request.resource.data.deliveryDocument.size() <= 40
+        && orderBefore.get('receivedDeliveryDocuments', []) is list
+        && orderAfter.get('receivedDeliveryDocuments', []) is list
+        && !(request.resource.data.deliveryDocument
+          in orderBefore.get('receivedDeliveryDocuments', []))
+        && orderAfter.get('receivedDeliveryDocuments', []).size()
+          == orderBefore.get('receivedDeliveryDocuments', []).size() + 1
+        && orderAfter.get('receivedDeliveryDocuments', []).hasAll(
+          orderBefore.get('receivedDeliveryDocuments', [])
+        )
+        && request.resource.data.deliveryDocument
+          in orderAfter.get('receivedDeliveryDocuments', [])
+        && request.resource.data.purchaseId is string
+        && existsAfter(
+          /databases/$(database)/documents/purchases/$(request.resource.data.purchaseId)
+        )
+        && getAfter(
+          /databases/$(database)/documents/purchases/$(request.resource.data.purchaseId)
+        ).data.receiptId == receiptId
+        && request.resource.data.orderId is string
+        && request.resource.data.productId is string
+        && request.resource.data.locationId is string
+        && request.resource.data.quantity is int
+        && request.resource.data.quantity > 0
+        && request.resource.data.lotCode is string
+        && request.resource.data.lotCode.size() > 0
+        && request.resource.data.lotCode.size() <= 40
+        && request.resource.data.expirationDate is timestamp
+        && request.resource.data.expirationDate > request.time
+        && request.resource.data.stockBefore is int
+        && request.resource.data.stockAfter is int
+        && request.resource.data.stockAfter
+          == request.resource.data.stockBefore
+            + request.resource.data.quantity
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.actorName is string
+        && request.resource.data.receivedAt == request.time
+        && orderBefore.status in ['delivered', 'partial']
+        && orderBefore.productId == productId
+        && productBefore.active == true
+        && request.resource.data.productName == productBefore.name
+        && request.resource.data.sku == productBefore.sku
+        && request.resource.data.orderNumber == orderBefore.orderNumber
+        && request.resource.data.supplier == orderBefore.supplier
+        && orderAfter.lastReceiptId == receiptId
+        && orderAfter.receivedQuantity
+          == orderBefore.receivedQuantity + request.resource.data.quantity
+        && orderAfter.status
+          == (
+            orderAfter.receivedQuantity == orderBefore.quantity
+              ? 'received'
+              : 'partial'
+          )
+        && exists(locationPath(locationId))
+        && get(locationPath(locationId)).data.active == true
+        && get(locationPath(locationId)).data.get('zoneType', 'warehouse')
+          == 'warehouse'
+        && request.resource.data.locationCode
+          == get(locationPath(locationId)).data.code
+        && request.resource.data.locationName
+          == get(locationPath(locationId)).data.name
+        && request.resource.data.stockBefore == productBefore.stock
+        && request.resource.data.stockAfter == productAfter.stock
+        && productAfter.get('lotTrackedStock', null) is int
+        && productAfter.lotTrackedStock
+          == (
+            productBefore.keys().hasAny(['lotTrackedStock'])
+              ? productBefore.lotTrackedStock
+                + request.resource.data.quantity
+              : request.resource.data.quantity
+          )
+        && movement.productId == productId
+        && movement.type == 'entry'
+        && movement.receiptId == receiptId
+        && movement.quantity == request.resource.data.quantity
+        && movement.beforeStock == request.resource.data.stockBefore
+        && movement.afterStock == request.resource.data.stockAfter
+        && movement.actorUid == request.auth.uid
+        && existsAfter(warehouseLotBalancePath(receiptId, locationId))
+        && lotBalance.receiptId == receiptId
+        && lotBalance.productId == productId
+        && lotBalance.lotCode == request.resource.data.lotCode
+        && lotBalance.expirationDate == request.resource.data.expirationDate
+        && lotBalance.locationId == locationId
+        && lotBalance.remainingQuantity == request.resource.data.quantity
+        && lotBalance.lastReceiptId == receiptId
+        && lotBalance.updatedBy == request.auth.uid
+        && lotBalance.updatedAt == request.time;
+    }
+
+    function validWarehouseReceiptControlAdvance(productId, receiptId) {
+      let productAfter = getAfter(productPath(productId)).data;
+      let movementId = productAfter.lastMovementId;
+      let movement = getAfter(movementPath(movementId)).data;
+      return movementId is string
+        && !exists(receiptPath(receiptId))
+        && !exists(movementPath(movementId))
+        && existsAfter(movementPath(movementId))
+        && movement.productId == productId
+        && movement.type == 'entry'
+        && movement.receiptId == receiptId
+        && validInventoryControlAdvance(
+          productId,
+          movementId,
+          'lastMovementId'
+        );
+    }
+
+    function validWarehouseReceiptStock(
+      stockId,
+      previousQuantity,
+      previousTrackedQuantity
+    ) {
+      let receiptId = request.resource.data.lastReceiptId;
+      let receipt = getAfter(receiptPath(receiptId)).data;
+      let productId = request.resource.data.productId;
+      return receiptId is string
+        && existsAfter(receiptPath(receiptId))
+        && validWarehouseReceiptControlAdvance(productId, receiptId)
+        && stockId
+          == request.resource.data.locationId + '_'
+            + request.resource.data.productId
+        && request.resource.data.keys().hasOnly([
+          'locationId',
+          'locationCode',
+          'locationName',
+          'productId',
+          'productName',
+          'sku',
+          'quantity',
+          'trackedQuantity',
+          'lastReceiptId',
+          'lastTransferId',
+          'lastMovementId',
+          'lastReconciliationId',
+          'updatedBy',
+          'updatedAt'
+        ])
+        && request.resource.data.quantity is int
+        && request.resource.data.trackedQuantity is int
+        && previousQuantity is int
+        && previousTrackedQuantity is int
+        && previousQuantity >= 0
+        && previousTrackedQuantity >= 0
+        && request.resource.data.quantity
+          == previousQuantity + receipt.quantity
+        && request.resource.data.trackedQuantity
+          == previousTrackedQuantity + receipt.quantity
+        && request.resource.data.quantity >= 0
+        && request.resource.data.trackedQuantity >= 0
+        && request.resource.data.locationId == receipt.locationId
+        && request.resource.data.locationCode == receipt.locationCode
+        && request.resource.data.locationName == receipt.locationName
+        && request.resource.data.productId == receipt.productId
+        && request.resource.data.productName == receipt.productName
+        && request.resource.data.sku == receipt.sku
+        && receipt.actorUid == request.auth.uid
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    function validWarehouseTransferStock(
+      stockId,
+      previousQuantity,
+      previousTrackedQuantity
+    ) {
+      let transferId = request.resource.data.lastTransferId;
+      let transfer = getAfter(warehouseTransferPath(transferId)).data;
+      let isSource = transfer.fromLocationId
+        == request.resource.data.locationId;
+      let isDestination = transfer.toLocationId
+        == request.resource.data.locationId;
+      return transferId is string
+        && existsAfter(warehouseTransferPath(transferId))
+        && stockId
+          == request.resource.data.locationId + '_'
+            + request.resource.data.productId
+        && !exists(warehouseTransferPath(transferId))
+        && request.resource.data.keys().hasOnly([
+          'locationId',
+          'locationCode',
+          'locationName',
+          'productId',
+          'productName',
+          'sku',
+          'quantity',
+          'trackedQuantity',
+          'lastReceiptId',
+          'lastTransferId',
+          'lastMovementId',
+          'lastReconciliationId',
+          'updatedBy',
+          'updatedAt'
+        ])
+        && transfer.productId == request.resource.data.productId
+        && request.resource.data.trackedQuantity is int
+        && previousQuantity is int
+        && previousTrackedQuantity is int
+        && previousQuantity >= 0
+        && previousTrackedQuantity >= 0
+        && request.resource.data.quantity is int
+        && request.resource.data.quantity >= 0
+        && request.resource.data.trackedQuantity >= 0
+        && transfer.actorUid == request.auth.uid
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time
+        && validInventoryControlAdvance(
+          request.resource.data.productId,
+          transferId,
+          'lastTransferId'
+        )
+        && (
+          (
+            isSource
+            && previousQuantity == transfer.fromStockBefore
+            && request.resource.data.quantity == transfer.fromStockAfter
+            && previousTrackedQuantity == transfer.fromTrackedQuantityBefore
+            && request.resource.data.trackedQuantity
+              == transfer.fromTrackedQuantityAfter
+            && request.resource.data.locationCode
+              == transfer.fromLocationCode
+            && request.resource.data.locationName
+              == transfer.fromLocationName
+            && request.resource.data.productName == transfer.productName
+            && request.resource.data.sku == transfer.sku
+          )
+          || (
+            isDestination
+            && previousQuantity == transfer.toStockBefore
+            && request.resource.data.quantity == transfer.toStockAfter
+            && previousTrackedQuantity == transfer.toTrackedQuantityBefore
+            && request.resource.data.trackedQuantity
+              == transfer.toTrackedQuantityAfter
+            && request.resource.data.locationCode == transfer.toLocationCode
+            && request.resource.data.locationName == transfer.toLocationName
+            && request.resource.data.productName == transfer.productName
+            && request.resource.data.sku == transfer.sku
+          )
+        );
+    }
+
+    // Rules can validate touched locations but cannot sum a dynamic set of balances.
+    function validUnassignedStockReduction(stockId) {
+      let movementId = request.resource.data.lastMovementId;
+      let movement = getAfter(movementPath(movementId)).data;
+      let productAfter = getAfter(productPath(resource.data.productId)).data;
+      let reduction = movement.locationReductions.get(stockId, 0);
+      return request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly([
+            'quantity',
+            'lastMovementId',
+            'updatedBy',
+            'updatedAt'
+          ])
+        && movementId is string
+        && !exists(movementPath(movementId))
+        && existsAfter(movementPath(movementId))
+        && validInventoryControlAdvance(
+          resource.data.productId,
+          movementId,
+          'lastMovementId'
+        )
+        && movement.productId == resource.data.productId
+        && movement.type in ['exit', 'adjustment']
+        && movement.beforeStock > movement.afterStock
+        && movement.quantity == movement.beforeStock - movement.afterStock
+        && movement.unlocatedAddition == 0
+        && movement.locationReductions is map
+        && movement.locationReductionTotal is int
+        && movement.unlocatedReduction is int
+        && movement.locationReductionTotal + movement.unlocatedReduction
+          == movement.quantity
+        && reduction is int
+        && reduction == resource.data.quantity - request.resource.data.quantity
+        && reduction > 0
+        && request.resource.data.quantity is int
+        && request.resource.data.quantity >= resource.data.trackedQuantity
+        && request.resource.data.trackedQuantity
+          == resource.data.trackedQuantity
+        && request.resource.data.productId == resource.data.productId
+        && request.resource.data.locationId == resource.data.locationId
+        && movement.actorUid == request.auth.uid
+        && movementId == productAfter.lastMovementId
+        && movementId == request.resource.data.lastMovementId
+        && productAfter.stock == movement.afterStock
+        && productAfter.get('lotTrackedStock', 0) <= productAfter.stock
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time
+        && (
+          (
+            hasRole('Administrador')
+            && movement.type == 'exit'
+          )
+          || (
+            managerRole()
+            && movement.type == 'adjustment'
+            && validApprovedAdjustment(
+              movement.productId,
+              movement,
+              movementId
+            )
+          )
+        );
+    }
+
+    function validWarehouseReceiptLotBalance(balanceId) {
+      let receiptId = request.resource.data.receiptId;
+      let receipt = getAfter(receiptPath(receiptId)).data;
+      return receiptId is string
+        && existsAfter(receiptPath(receiptId))
+        && validWarehouseReceiptControlAdvance(
+          request.resource.data.productId,
+          receiptId
+        )
+        && request.resource.data.keys().hasOnly([
+          'receiptId',
+          'sourceType',
+          'sourceId',
+          'productId',
+          'productName',
+          'sku',
+          'lotCode',
+          'expirationDate',
+          'locationId',
+          'locationCode',
+          'locationName',
+          'remainingQuantity',
+          'lastReceiptId',
+          'updatedBy',
+          'updatedAt'
+        ])
+        && balanceId == receiptId + '__' + request.resource.data.locationId
+        && request.resource.data.sourceType == 'receipt'
+        && request.resource.data.sourceId == receiptId
+        && receipt.receiptId == receiptId
+        && request.resource.data.productId == receipt.productId
+        && request.resource.data.productName == receipt.productName
+        && request.resource.data.sku == receipt.sku
+        && request.resource.data.lotCode == receipt.lotCode
+        && request.resource.data.expirationDate == receipt.expirationDate
+        && request.resource.data.locationId == receipt.locationId
+        && request.resource.data.locationCode == receipt.locationCode
+        && request.resource.data.locationName == receipt.locationName
+        && request.resource.data.remainingQuantity == receipt.quantity
+        && request.resource.data.lastReceiptId == receiptId
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    function validWarehouseTransferLotBalance(
+      balanceId,
+      previousRemainingQuantity
+    ) {
+      let transferId = request.resource.data.lastTransferId;
+      let transfer = getAfter(warehouseTransferPath(transferId)).data;
+      let sourceBalanceId = transfer.sourceId
+        + '__' + transfer.fromLocationId;
+      let destinationBalanceId = transfer.sourceId
+        + '__' + transfer.toLocationId;
+      let isSource = balanceId == sourceBalanceId;
+      let isDestination = balanceId == destinationBalanceId;
+      return transferId is string
+        && existsAfter(warehouseTransferPath(transferId))
+        && !exists(warehouseTransferPath(transferId))
+        && validInventoryControlAdvance(
+          transfer.productId,
+          transferId,
+          'lastTransferId'
+        )
+        && request.resource.data.keys().hasOnly([
+          'receiptId',
+          'sourceType',
+          'sourceId',
+          'reconciliationId',
+          'lineIndex',
+          'productId',
+          'productName',
+          'sku',
+          'lotCode',
+          'expirationDate',
+          'locationId',
+          'locationCode',
+          'locationName',
+          'remainingQuantity',
+          'lastReceiptId',
+          'lastTransferId',
+          'updatedBy',
+          'updatedAt'
+        ])
+        && transfer.lotStockId == sourceBalanceId
+        && transfer.sourceType == request.resource.data.sourceType
+        && transfer.sourceId == request.resource.data.sourceId
+        && transfer.get('receiptId', null)
+          == request.resource.data.get('receiptId', null)
+        && transfer.get('reconciliationId', null)
+          == request.resource.data.get('reconciliationId', null)
+        && transfer.get('lineIndex', null)
+          == request.resource.data.get('lineIndex', null)
+        && validWarehouseTransferSource(transfer)
+        && transfer.productId == request.resource.data.productId
+        && transfer.productName == request.resource.data.productName
+        && transfer.sku == request.resource.data.sku
+        && transfer.lotCode == request.resource.data.lotCode
+        && transfer.expirationDate == request.resource.data.expirationDate
+        && request.resource.data.remainingQuantity is int
+        && request.resource.data.remainingQuantity >= 0
+        && request.resource.data.lastTransferId == transferId
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time
+        && (
+          (
+            isSource
+            && request.resource.data.locationId == transfer.fromLocationId
+            && request.resource.data.locationCode == transfer.fromLocationCode
+            && request.resource.data.locationName == transfer.fromLocationName
+            && previousRemainingQuantity == transfer.fromLotRemainingBefore
+            && request.resource.data.remainingQuantity
+              == transfer.fromLotRemainingAfter
+          )
+          || (
+            isDestination
+            && request.resource.data.locationId == transfer.toLocationId
+            && request.resource.data.locationCode == transfer.toLocationCode
+            && request.resource.data.locationName == transfer.toLocationName
+            && previousRemainingQuantity == transfer.toLotRemainingBefore
+            && request.resource.data.remainingQuantity
+              == transfer.toLotRemainingAfter
+          )
+        );
+    }
+
+    function validWarehouseTransferSource(transfer) {
+      let sourceType = transfer.sourceType;
+      let receiptId = transfer.get('receiptId', null);
+      let reconciliationId = transfer.get('reconciliationId', null);
+      let lineIndex = transfer.get('lineIndex', null);
+      return (
+        sourceType == 'receipt'
+        && receiptId is string
+        && transfer.sourceId == receiptId
+        && !transfer.keys().hasAny(['reconciliationId', 'lineIndex'])
+        && exists(receiptPath(receiptId))
+        && get(receiptPath(receiptId)).data.productId == transfer.productId
+        && get(receiptPath(receiptId)).data.lotCode == transfer.lotCode
+        && get(receiptPath(receiptId)).data.expirationDate
+         == transfer.expirationDate
+        && get(receiptPath(receiptId)).data.locationId
+         == transfer.fromLocationId
+      ) || (
+        sourceType == 'reconciliation'
+        && reconciliationId is string
+        && lineIndex is int
+        && lineIndex >= 0
+        && transfer.sourceId
+         == reconciliationId + '_' + string(lineIndex)
+        && !transfer.keys().hasAny(['receiptId'])
+        && exists(lotReconciliationPath(reconciliationId))
+        && get(lotReconciliationPath(reconciliationId)).data.status
+         == 'approved'
+        && get(lotReconciliationPath(reconciliationId)).data.productId
+         == transfer.productId
+        && lineIndex
+         < get(lotReconciliationPath(reconciliationId)).data.lines.size()
+        && get(lotReconciliationPath(reconciliationId)).data
+         .lines[lineIndex].lotCode == transfer.lotCode
+        && get(lotReconciliationPath(reconciliationId)).data
+         .lines[lineIndex].expirationDate == transfer.expirationDate
+        && get(lotReconciliationPath(reconciliationId)).data
+         .lines[lineIndex].locationId == transfer.fromLocationId
+      );
+    }
+
+    function validLotReconciliationCreate(reconciliationId) {
+      let productId = request.resource.data.productId;
+      let productPathValue = productPath(productId);
+      let controlPathValue = inventoryControlPath(productId);
+      let controlExists = exists(controlPathValue);
+      let control = controlExists ? get(controlPathValue).data : null;
+      let controlAfter = getAfter(controlPathValue).data;
+      return hasRole('Pasillo')
+        && request.resource.data.keys().hasOnly([
+         'productId',
+         'productName',
+         'sku',
+         'stockSnapshot',
+         'inventoryRevision',
+         'totalQuantity',
+         'locationTotals',
+         'locationStockSnapshots',
+         'lines',
+         'status',
+         'createdBy',
+         'createdByName',
+         'createdAt'
+        ])
+        && productId is string
+        && exists(productPathValue)
+        && get(productPathValue).data.active == true
+        && !get(productPathValue).data.keys().hasAny(['lotTrackedStock'])
+        && request.resource.data.productName
+         == get(productPathValue).data.name
+        && request.resource.data.sku == get(productPathValue).data.sku
+        && request.resource.data.stockSnapshot is int
+        && request.resource.data.stockSnapshot > 0
+        && request.resource.data.stockSnapshot
+         == get(productPathValue).data.stock
+        && request.resource.data.totalQuantity
+         == request.resource.data.stockSnapshot
+        && request.resource.data.locationTotals is map
+        && request.resource.data.locationTotals.keys().size() > 0
+        && request.resource.data.locationTotals.keys().size() <= 8
+        && request.resource.data.locationStockSnapshots is map
+        && request.resource.data.locationStockSnapshots.keys().size() <= 8
+        && request.resource.data.locationTotals.keys()
+          .hasAll(request.resource.data.locationStockSnapshots.keys())
+        && request.resource.data.lines is list
+        && request.resource.data.lines.size() > 0
+        && request.resource.data.lines.size() <= 100
+        && request.resource.data.status == 'pending'
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdByName is string
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.inventoryRevision
+         == (controlExists ? control.revision : 0)
+        && controlAfter.productId == productId
+        && controlAfter.revision == request.resource.data.inventoryRevision
+        && controlAfter.activeReconciliationId == reconciliationId;
+    }
+
+    function validLotReconciliationReview(reconciliationId) {
+      let productId = resource.data.productId;
+      let controlPathValue = inventoryControlPath(productId);
+      let controlBefore = get(controlPathValue).data;
+      let controlAfter = getAfter(controlPathValue).data;
+      let approved = request.resource.data.status == 'approved';
+      return hasRole('Administrador')
+        && resource.data.status == 'pending'
+        && request.resource.data.diff(resource.data).affectedKeys()
+         .hasOnly([
+           'status',
+           'reviewedBy',
+           'reviewedByName',
+           'reviewReason',
+           'reviewedAt',
+           'movementId'
+         ])
+        && request.resource.data.status in ['approved', 'rejected']
+        && request.resource.data.reviewedBy == request.auth.uid
+        && request.resource.data.reviewedByName is string
+        && request.resource.data.reviewReason is string
+        && request.resource.data.reviewReason.size() <= 500
+        && (
+          approved
+          || request.resource.data.reviewReason.size() > 0
+        )
+        && request.resource.data.reviewedAt == request.time
+        && controlBefore.activeReconciliationId == reconciliationId
+        && controlAfter.activeReconciliationId == null
+        && controlAfter.updatedBy == request.auth.uid
+        && controlAfter.updatedAt == request.time
+        && (
+         (
+           approved
+           && resource.data.locationStockSnapshots is map
+           && resource.data.locationStockSnapshots.keys().size() <= 8
+           && resource.data.locationTotals is map
+           && resource.data.locationTotals.keys()
+             .hasAll(resource.data.locationStockSnapshots.keys())
+           && request.resource.data.movementId is string
+           && existsAfter(movementPath(request.resource.data.movementId))
+           && getAfter(movementPath(request.resource.data.movementId)).data
+             .reconciliationId == reconciliationId
+           && controlAfter.revision == controlBefore.revision + 1
+           && controlAfter.lastReconciliationId == reconciliationId
+         )
+         || (
+           !approved
+           && request.resource.data.get('movementId', null) == null
+           && controlAfter.revision == controlBefore.revision
+         )
+        );
+    }
+
+    function validLotReconciliationMovement(productId, movementId) {
+      let reconciliationId = request.resource.data.reconciliationId;
+      let reconciliation =
+        getAfter(lotReconciliationPath(reconciliationId)).data;
+      return hasRole('Administrador')
+        && reconciliationId is string
+        && existsAfter(lotReconciliationPath(reconciliationId))
+        && reconciliation.status == 'approved'
+        && reconciliation.productId == productId
+        && reconciliation.movementId == movementId
+        && request.resource.data.type == 'lot_reconciliation'
+        && request.resource.data.quantity == 0
+        && request.resource.data.beforeStock
+         == reconciliation.stockSnapshot
+        && request.resource.data.afterStock
+         == reconciliation.stockSnapshot
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.locationAllocations is map
+        && request.resource.data.locationAllocations.keys().size()
+          == reconciliation.locationTotals.keys().size()
+        && request.resource.data.locationAllocations.keys()
+          .hasAll(reconciliation.locationTotals.keys())
+        && reconciliation.locationTotals.keys()
+          .hasAll(request.resource.data.locationAllocations.keys())
+        && request.resource.data.occurredAt == request.time;
+    }
+
+    function validLotReconciliationProductUpdate(productId) {
+      let movementId = request.resource.data.lastMovementId;
+      let movement = getAfter(movementPath(movementId)).data;
+      let reconciliationId = movement.reconciliationId;
+      let reconciliation =
+        getAfter(lotReconciliationPath(reconciliationId)).data;
+      let controlAfter = getAfter(inventoryControlPath(productId)).data;
+      return hasRole('Administrador')
+        && !resource.data.keys().hasAny(['lotTrackedStock'])
+        && request.resource.data.diff(resource.data).affectedKeys()
+         .hasOnly([
+           'lotTrackedStock',
+           'lastMovementId',
+           'updatedAt',
+           'updatedBy'
+         ])
+        && request.resource.data.stock == resource.data.stock
+        && request.resource.data.lotTrackedStock is int
+        && request.resource.data.lotTrackedStock == resource.data.stock
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time
+        && movement.type == 'lot_reconciliation'
+        && movement.productId == productId
+        && movement.reconciliationId is string
+        && reconciliation.status == 'approved'
+        && reconciliation.productId == productId
+        && reconciliation.movementId == movementId
+        && reconciliation.stockSnapshot == resource.data.stock
+        && controlAfter.revision
+         == reconciliation.inventoryRevision + 1
+        && controlAfter.lastReconciliationId == reconciliationId;
+    }
+
+    function validReconciliationControlAdvance(productId, reconciliationId) {
+      let controlPath = inventoryControlPath(productId);
+      let controlExists = exists(controlPath);
+      let controlBefore = controlExists ? get(controlPath).data : null;
+      let controlAfter = getAfter(controlPath).data;
+      let reconciliation =
+        getAfter(lotReconciliationPath(reconciliationId)).data;
+      let movementId = getAfter(productPath(productId)).data.lastMovementId;
+      let movement = getAfter(movementPath(movementId)).data;
+      return controlExists
+        && reconciliation.status == 'approved'
+        && reconciliation.productId == productId
+        && reconciliation.movementId == movementId
+        && controlBefore.productId == productId
+        && controlBefore.revision == reconciliation.inventoryRevision
+        && controlBefore.activeReconciliationId == reconciliationId
+        && controlAfter.productId == productId
+        && controlAfter.revision == controlBefore.revision + 1
+        && controlAfter.activeReconciliationId == null
+        && controlAfter.lastReconciliationId == reconciliationId
+        && controlAfter.lastMovementId == movementId
+        && controlAfter.updatedBy == request.auth.uid
+        && controlAfter.updatedAt == request.time
+        && movement.productId == productId
+        && movement.type == 'lot_reconciliation'
+        && movement.reconciliationId == reconciliationId
+        && movement.actorUid == request.auth.uid
+        && !exists(movementPath(movementId))
+        && existsAfter(movementPath(movementId));
+    }
+
+    function validReconciliationLotBalance(balanceId) {
+      let reconciliationId = request.resource.data.reconciliationId;
+      let lineIndex = request.resource.data.lineIndex;
+      let reconciliation =
+        getAfter(lotReconciliationPath(reconciliationId)).data;
+      let line = reconciliation.lines[lineIndex];
+      return hasRole('Administrador')
+        && reconciliationId is string
+        && existsAfter(lotReconciliationPath(reconciliationId))
+        && validReconciliationControlAdvance(
+          reconciliation.productId,
+          reconciliationId
+        )
+        && reconciliation.status == 'approved'
+        && lineIndex is int
+        && lineIndex >= 0
+        && lineIndex < reconciliation.lines.size()
+        && request.resource.data.keys().hasOnly([
+         'sourceType',
+         'sourceId',
+         'reconciliationId',
+         'lineIndex',
+         'productId',
+         'productName',
+         'sku',
+         'lotCode',
+         'expirationDate',
+         'locationId',
+         'locationCode',
+         'locationName',
+         'remainingQuantity',
+         'updatedBy',
+         'updatedAt'
+        ])
+        && request.resource.data.sourceType == 'reconciliation'
+        && request.resource.data.sourceId
+         == reconciliationId + '_' + string(lineIndex)
+        && balanceId
+         == request.resource.data.sourceId + '__'
+           + request.resource.data.locationId
+        && request.resource.data.productId == reconciliation.productId
+        && request.resource.data.productName == reconciliation.productName
+        && request.resource.data.sku == reconciliation.sku
+        && request.resource.data.lotCode == line.lotCode
+        && request.resource.data.expirationDate == line.expirationDate
+        && request.resource.data.locationId == line.locationId
+        && request.resource.data.locationCode == line.locationCode
+        && request.resource.data.locationName == line.locationName
+        && request.resource.data.remainingQuantity == line.quantity
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    function validReconciliationWarehouseStock(stockId, isCreate) {
+      let reconciliationId = request.resource.data.lastReconciliationId;
+      let reconciliation =
+        getAfter(lotReconciliationPath(reconciliationId)).data;
+      let productId = reconciliation.productId;
+      let locationId = request.resource.data.locationId;
+      let expectedQuantity =
+        reconciliation.locationTotals.get(locationId, 0);
+      let stockSnapshot =
+        reconciliation.locationStockSnapshots.get(locationId, {});
+      let location = get(locationPath(locationId)).data;
+      let product = get(productPath(productId)).data;
+      let movementId = getAfter(productPath(productId)).data.lastMovementId;
+      let movement = getAfter(movementPath(movementId)).data;
+      let allocation = movement.locationAllocations.get(locationId, {});
+      return hasRole('Administrador')
+        && reconciliationId is string
+        && existsAfter(lotReconciliationPath(reconciliationId))
+        && validReconciliationControlAdvance(productId, reconciliationId)
+        && reconciliation.status == 'approved'
+        && movement.type == 'lot_reconciliation'
+        && movement.reconciliationId == reconciliationId
+        && stockId == locationId + '_' + productId
+        && reconciliation.locationTotals.keys().hasAny([locationId])
+        && expectedQuantity is int
+        && expectedQuantity > 0
+        && request.resource.data.quantity == expectedQuantity
+        && request.resource.data.trackedQuantity == expectedQuantity
+        && request.resource.data.productId == productId
+        && request.resource.data.productName == product.name
+        && request.resource.data.sku == product.sku
+        && request.resource.data.locationCode == location.code
+        && request.resource.data.locationName == location.name
+        && allocation.locationCode == location.code
+        && allocation.locationName == location.name
+        && allocation.quantityAfter == expectedQuantity
+        && allocation.trackedQuantityAfter == expectedQuantity
+        && allocation.quantityBefore is int
+        && allocation.quantityBefore >= 0
+        && allocation.trackedQuantityBefore is int
+        && allocation.trackedQuantityBefore >= 0
+        && allocation.trackedQuantityBefore <= allocation.quantityBefore
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time
+        && location.active == true
+        && (
+          (
+            isCreate
+            && !reconciliation.locationStockSnapshots.keys()
+              .hasAny([locationId])
+            && allocation.quantityBefore == 0
+            && allocation.trackedQuantityBefore == 0
+            && request.resource.data.keys().hasOnly([
+              'locationId',
+              'locationCode',
+              'locationName',
+              'productId',
+              'productName',
+              'sku',
+              'quantity',
+              'trackedQuantity',
+              'lastReconciliationId',
+              'updatedBy',
+              'updatedAt'
+            ])
+          )
+          || (
+            !isCreate
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly([
+                'quantity',
+                'trackedQuantity',
+                'lastReconciliationId',
+                'updatedBy',
+                'updatedAt'
+              ])
+            && resource.data.productId == productId
+            && resource.data.locationId == locationId
+            && resource.data.quantity is int
+            && resource.data.trackedQuantity is int
+            && allocation.quantityBefore == resource.data.quantity
+            && allocation.trackedQuantityBefore == resource.data.trackedQuantity
+            && stockSnapshot.locationId == locationId
+            && stockSnapshot.productId == productId
+            && stockSnapshot.quantity == resource.data.quantity
+            && stockSnapshot.trackedQuantity == resource.data.trackedQuantity
+            && stockSnapshot.locationCode == resource.data.locationCode
+            && stockSnapshot.locationName == resource.data.locationName
+          )
+        );
+    }
+
     function isOperatorRole(role) {
       return role in ['Caja', 'Pasillo'];
+    }
+
+    function isManageableRole(role) {
+      return isOperatorRole(role) || role == 'Proveedor';
+    }
+
+    function isDeletableRole(role) {
+      return role in [
+        'Caja',
+        'Pasillo',
+        'Proveedor',
+        'Gerente',
+        'Gerente General'
+      ];
+    }
+
+    function validPrivateOrderCost(orderId) {
+      let cost = getAfter(orderCostPath(orderId)).data;
+      return existsAfter(orderCostPath(orderId))
+        && cost.orderId == orderId
+        && cost.unitCost is number
+        && cost.unitCost >= 0
+        && (
+          cost.expectedDeliveryAt == null
+          || cost.expectedDeliveryAt is timestamp
+        );
+    }
+
+    function orderHasNoPublicCost(order) {
+      return order.costSeparated == true
+        && !order.keys().hasAny([
+          'quotedUnitCost',
+          'expectedDeliveryAt'
+        ]);
+    }
+
+    function deletionAuditPath(userId) {
+      return /databases/$(database)/documents/auditLogs/$(userId);
+    }
+
+    function hasMatchingDeletionAudit(userId, targetRole) {
+      let auditPath = deletionAuditPath(userId);
+      return existsAfter(auditPath)
+        && getAfter(auditPath).data.action == 'user_deleted'
+        && getAfter(auditPath).data.actorUid == request.auth.uid
+        && getAfter(auditPath).data.targetUid == userId
+        && getAfter(auditPath).data.targetRole == targetRole
+        && getAfter(auditPath).data.occurredAt == request.time;
+    }
+
+    function matchesDeletedUserAfter(targetUid, targetRole) {
+      let targetPath =
+        /databases/$(database)/documents/users/$(targetUid);
+      return existsAfter(targetPath)
+        && getAfter(targetPath).data.role == targetRole
+        && getAfter(targetPath).data.active == false
+        && getAfter(targetPath).data.deleted == true
+        && getAfter(targetPath).data.deletedBy == request.auth.uid
+        && getAfter(targetPath).data.deletedAt == request.time;
     }
 
     match /users/{userId} {
@@ -199,9 +1510,9 @@ service cloud.firestore {
         && (
           request.auth.uid == userId
           || hasRole('Administrador')
-          || hasRole('Gerente')
+          || managerRole()
         );
-      allow list: if hasRole('Administrador') || hasRole('Gerente');
+      allow list: if managementRole();
 
       allow create: if hasRole('Administrador')
         && isOperatorRole(request.resource.data.role)
@@ -219,32 +1530,63 @@ service cloud.firestore {
           'createdBy',
           'createdAt',
           'updatedAt'
-        ]);
+        ])
+        && !request.resource.data.keys().hasAny(['supplierId']);
 
-      allow update: if hasRole('Administrador')
-        && isOperatorRole(resource.data.role)
+      allow update: if (
+        hasRole('Administrador')
+        && isManageableRole(resource.data.role)
+        && resource.data.get('deleted', false) == false
         && request.resource.data.role == resource.data.role
         && request.resource.data.diff(resource.data).affectedKeys()
           .hasOnly(['active', 'updatedAt'])
         && request.resource.data.active is bool
         && request.resource.data.active != resource.data.active
-        && request.resource.data.updatedAt == request.time;
+        && request.resource.data.updatedAt == request.time
+      ) || (
+        hasRole('Administrador')
+        && request.auth.uid != userId
+        && isDeletableRole(resource.data.role)
+        && resource.data.get('deleted', false) == false
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly([
+            'active',
+            'deleted',
+            'deletedAt',
+            'deletedBy',
+            'updatedAt'
+          ])
+        && request.resource.data.active == false
+        && request.resource.data.deleted == true
+        && request.resource.data.deletedBy == request.auth.uid
+        && request.resource.data.deletedAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && hasMatchingDeletionAudit(userId, resource.data.role)
+      );
 
       allow delete: if false;
     }
 
-    match /users/{userId}/fcmDevices/{deviceId} {
-      allow create, update: if request.auth != null
-        && request.auth.uid == userId
-        && managementRole()
-        && request.resource.data.keys().hasOnly(['fid', 'updatedAt'])
-        && request.resource.data.fid is string
-        && request.resource.data.fid.size() > 0
-        && request.resource.data.updatedAt == request.time;
-      allow delete: if request.auth != null
-        && request.auth.uid == userId
-        && managementRole();
-      allow get, list: if false;
+    match /suppliers/{supplierId} {
+      allow get: if managementRole();
+      allow list: if managementRole();
+      allow create: if hasRole('Administrador')
+        && request.resource.data.keys().hasOnly([
+          'name',
+          'email',
+          'active',
+          'createdBy',
+          'createdAt'
+        ])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 120
+        && request.resource.data.email is string
+        && request.resource.data.active == true
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
     }
 
     match /users/{userId}/notifications/{notificationId} {
@@ -262,18 +1604,13 @@ service cloud.firestore {
     }
 
     match /auditLogs/{eventId} {
-      allow get, list: if hasRole('Administrador') || hasRole('Gerente');
+      allow get, list: if managementRole();
 
-      allow create: if hasRole('Administrador')
+      allow create: if (
+        hasRole('Administrador')
         && request.resource.data.actorUid == request.auth.uid
         && request.resource.data.actorEmail == request.auth.token.email
         && request.resource.data.occurredAt == request.time
-        && request.resource.data.action in [
-          'user_created',
-          'user_activated',
-          'user_deactivated'
-        ]
-        && isOperatorRole(request.resource.data.targetRole)
         && request.resource.data.targetUid is string
         && request.resource.data.keys().hasOnly([
           'actorUid',
@@ -282,7 +1619,104 @@ service cloud.firestore {
           'targetUid',
           'targetRole',
           'occurredAt'
-        ]);
+        ])
+        && (
+          (
+            request.resource.data.action in [
+              'user_created',
+              'user_activated',
+              'user_deactivated'
+            ]
+            && isOperatorRole(request.resource.data.targetRole)
+          )
+          || (
+            request.resource.data.action == 'user_deleted'
+            && eventId == request.resource.data.targetUid
+            && isDeletableRole(request.resource.data.targetRole)
+            && request.resource.data.targetUid != request.auth.uid
+            && matchesDeletedUserAfter(
+              request.resource.data.targetUid,
+              request.resource.data.targetRole
+            )
+          )
+        )
+        || (
+         activeUser()
+         && request.resource.data.keys().hasOnly([
+           'actorUid',
+           'actorEmail',
+           'actorName',
+           'action',
+           'targetUid',
+           'targetRole',
+           'productId',
+           'reconciliationId',
+           'occurredAt'
+         ])
+         && request.resource.data.actorUid == request.auth.uid
+         && request.resource.data.actorEmail == request.auth.token.email
+         && request.resource.data.actorName is string
+         && request.resource.data.targetUid == request.resource.data.productId
+         && request.resource.data.targetRole == 'Inventario'
+         && request.resource.data.productId is string
+         && request.resource.data.reconciliationId is string
+         && request.resource.data.occurredAt == request.time
+         && (
+           (
+             hasRole('Pasillo')
+             && request.resource.data.action
+               == 'lot_reconciliation_submitted'
+             && existsAfter(
+               lotReconciliationPath(
+                 request.resource.data.reconciliationId
+               )
+             )
+             && getAfter(
+               lotReconciliationPath(
+                 request.resource.data.reconciliationId
+               )
+             ).data.status == 'pending'
+             && getAfter(
+               lotReconciliationPath(
+                 request.resource.data.reconciliationId
+               )
+             ).data.createdBy == request.auth.uid
+           )
+           || (
+             hasRole('Administrador')
+             && request.resource.data.action in [
+               'lot_reconciliation_approved',
+               'lot_reconciliation_rejected'
+             ]
+             && existsAfter(
+               lotReconciliationPath(
+                 request.resource.data.reconciliationId
+               )
+             )
+             && getAfter(
+               lotReconciliationPath(
+                 request.resource.data.reconciliationId
+               )
+             ).data.productId == request.resource.data.productId
+             && getAfter(
+               lotReconciliationPath(
+                 request.resource.data.reconciliationId
+               )
+             ).data.status
+               == (
+                 request.resource.data.action
+                   == 'lot_reconciliation_approved'
+                   ? 'approved'
+                   : 'rejected'
+               )
+             && getAfter(
+               lotReconciliationPath(
+                 request.resource.data.reconciliationId
+               )
+             ).data.reviewedBy == request.auth.uid
+           )
+         )
+        ));
 
       allow update, delete: if false;
     }
@@ -307,7 +1741,57 @@ service cloud.firestore {
         );
       }
 
-      allow create: if managementRole()
+      function validProductMetadataUpdate() {
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        return (
+          !changed.hasAny(['sku'])
+          || (
+            request.resource.data.sku is string
+            && request.resource.data.sku.size() > 0
+          )
+        )
+        && (
+          !changed.hasAny(['name'])
+          || (
+            request.resource.data.name is string
+            && request.resource.data.name.size() > 0
+          )
+        )
+        && (
+          !changed.hasAny(['category'])
+          || (
+            request.resource.data.category is string
+            && request.resource.data.category.size() > 0
+          )
+        )
+        && (
+          !changed.hasAny(['price'])
+          || (
+            request.resource.data.price is number
+            && request.resource.data.price >= 0
+          )
+        )
+        && (
+          !changed.hasAny(['active'])
+          || request.resource.data.active is bool
+        )
+        && (
+          !changed.hasAny(['minStock', 'maxStock'])
+          || (
+            request.resource.data.minStock is int
+            && request.resource.data.minStock >= 0
+            && request.resource.data.maxStock is int
+            && request.resource.data.maxStock >= 0
+            && (
+              request.resource.data.maxStock == 0
+              || request.resource.data.maxStock
+                >= request.resource.data.minStock
+            )
+          )
+        );
+      }
+
+      allow create: if hasRole('Administrador')
         && request.resource.data.keys().hasOnly([
           'sku',
           'name',
@@ -315,8 +1799,10 @@ service cloud.firestore {
           'category',
           'price',
           'minStock',
+          'maxStock',
           'active',
           'stock',
+          'lotTrackedStock',
           'createdAt',
           'createdBy',
           'updatedAt',
@@ -340,8 +1826,16 @@ service cloud.firestore {
         && request.resource.data.price >= 0
         && request.resource.data.minStock is int
         && request.resource.data.minStock >= 0
+        && request.resource.data.maxStock is int
+        && request.resource.data.maxStock >= 0
+        && (
+          request.resource.data.maxStock == 0
+          || request.resource.data.maxStock >= request.resource.data.minStock
+        )
         && request.resource.data.stock is int
         && request.resource.data.stock >= 0
+        && request.resource.data.lotTrackedStock is int
+        && request.resource.data.lotTrackedStock == 0
         && request.resource.data.active == true
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.createdAt == request.time
@@ -356,7 +1850,7 @@ service cloud.firestore {
         );
 
       allow update: if (
-        managementRole()
+        hasRole('Administrador')
         && request.resource.data.diff(resource.data).affectedKeys()
           .hasOnly([
             'sku',
@@ -365,6 +1859,7 @@ service cloud.firestore {
             'category',
             'price',
             'minStock',
+            'maxStock',
             'active',
             'updatedAt',
             'updatedBy',
@@ -372,6 +1867,7 @@ service cloud.firestore {
             'imageBase64'
           ])
         && validProductImageFields(request.resource.data)
+        && validProductMetadataUpdate()
         && (
           !request.resource.data.diff(resource.data).affectedKeys()
             .hasAny(['description'])
@@ -383,19 +1879,26 @@ service cloud.firestore {
         activeUser()
         && (
           (
-            managementRole()
+            hasRole('Administrador')
             && validStockUpdate(
               productId,
-              ['entry', 'exit', 'adjustment', 'purchase', 'sale']
+              ['entry', 'exit', 'purchase']
+            )
+          )
+          || (
+            managerRole()
+            && validStockUpdate(
+              productId,
+              ['adjustment']
             )
           )
           || (
             hasRole('Pasillo')
-            && validStockUpdate(productId, ['entry', 'exit', 'adjustment'])
+            && validWarehouseReceiptStockUpdate(productId)
           )
           || (
-            hasRole('Caja')
-            && validStockUpdate(productId, ['sale'])
+            hasRole('Administrador')
+            && validLotReconciliationProductUpdate(productId)
           )
         )
       );
@@ -404,9 +1907,9 @@ service cloud.firestore {
     }
 
     match /productCosts/{productId} {
-      allow get, list: if managementRole();
+      allow get, list: if managerRole();
 
-      allow create: if managementRole()
+      allow create: if hasRole('Administrador')
         && !exists(/databases/$(database)/documents/productCosts/$(productId))
         && existsAfter(productPath(productId))
         && request.resource.data.keys().hasOnly([
@@ -425,7 +1928,7 @@ service cloud.firestore {
         && request.resource.data.updatedAt == request.time
         && request.resource.data.updatedBy == request.auth.uid;
 
-      allow update: if managementRole()
+      allow update: if hasRole('Administrador')
         && request.resource.data.diff(resource.data).affectedKeys()
           .hasOnly(['cost', 'updatedAt', 'updatedBy'])
         && request.resource.data.productId == resource.data.productId
@@ -438,221 +1941,25 @@ service cloud.firestore {
     }
 
     match /stockMovements/{movementId} {
-      allow get, list: if activeUser();
+      allow get, list: if managementRole()
+        || (activeUser() && resource.data.actorUid == request.auth.uid);
       allow create: if activeUser()
         && request.resource.data.productId is string
         && validMovementCreate(request.resource.data.productId, movementId);
       allow update, delete: if false;
     }
 
-    match /cashShifts/{cashierUid} {
-      allow get, list: if managementRole()
-        || (hasRole('Caja') && cashierUid == request.auth.uid);
-      allow create: if hasRole('Caja')
-        && cashierUid == request.auth.uid
-        && request.resource.data.keys().hasOnly([
-          'shiftId',
-          'cashierUid',
-          'cashierName',
-          'status',
-          'openingCash',
-          'openedAt',
-          'openedBy',
-          'closedAt',
-          'closedBy',
-          'countedCash'
-        ])
-        && request.resource.data.shiftId is string
-        && request.resource.data.cashierUid == request.auth.uid
-        && request.resource.data.cashierName is string
-        && request.resource.data.status == 'open'
-        && request.resource.data.openingCash is number
-        && request.resource.data.openingCash >= 0
-        && request.resource.data.openedAt == request.time
-        && request.resource.data.openedBy == request.auth.uid
-        && request.resource.data.closedAt == null
-        && request.resource.data.closedBy == null
-        && request.resource.data.countedCash == null;
-      allow update: if hasRole('Caja')
-        && cashierUid == request.auth.uid
-        && (
-          (
-            resource.data.status == 'closed'
-            && request.resource.data.status == 'open'
-            && request.resource.data.diff(resource.data).affectedKeys()
-              .hasOnly([
-                'shiftId',
-                'cashierUid',
-                'cashierName',
-                'status',
-                'openingCash',
-                'openedAt',
-                'openedBy',
-                'closedAt',
-                'closedBy',
-                'countedCash'
-              ])
-            && request.resource.data.shiftId is string
-            && request.resource.data.shiftId != resource.data.shiftId
-            && request.resource.data.cashierUid == request.auth.uid
-            && request.resource.data.cashierName is string
-            && request.resource.data.openingCash is number
-            && request.resource.data.openingCash >= 0
-            && request.resource.data.openedAt == request.time
-            && request.resource.data.openedBy == request.auth.uid
-            && request.resource.data.closedAt == null
-            && request.resource.data.closedBy == null
-            && request.resource.data.countedCash == null
-          )
-          || (
-            resource.data.status == 'open'
-            && request.resource.data.status == 'closed'
-            && request.resource.data.diff(resource.data).affectedKeys()
-              .hasOnly(['status', 'closedAt', 'closedBy', 'countedCash'])
-            && request.resource.data.shiftId == resource.data.shiftId
-            && request.resource.data.cashierUid == request.auth.uid
-            && request.resource.data.cashierName == resource.data.cashierName
-            && request.resource.data.openingCash == resource.data.openingCash
-            && request.resource.data.openedAt == resource.data.openedAt
-            && request.resource.data.openedBy == resource.data.openedBy
-            && request.resource.data.closedAt == request.time
-            && request.resource.data.closedBy == request.auth.uid
-            && request.resource.data.countedCash is number
-            && request.resource.data.countedCash >= 0
-          )
-        );
-      allow delete: if false;
-    }
-
-    match /cashShiftHistory/{shiftId} {
-      allow get, list: if managementRole()
-        || (
-          hasRole('Caja')
-          && resource.data.cashierUid == request.auth.uid
-        );
-      allow create: if hasRole('Caja')
-        && request.resource.data.keys().hasOnly([
-          'shiftId',
-          'cashierUid',
-          'cashierName',
-          'status',
-          'openingCash',
-          'openedAt',
-          'openedBy',
-          'closedAt',
-          'closedBy',
-          'countedCash'
-        ])
-        && request.resource.data.shiftId == shiftId
-        && request.resource.data.cashierUid == request.auth.uid
-        && request.resource.data.cashierName is string
-        && request.resource.data.status == 'closed'
-        && request.resource.data.openingCash is number
-        && request.resource.data.openedAt is timestamp
-        && request.resource.data.openedBy == request.auth.uid
-        && request.resource.data.closedAt == request.time
-        && request.resource.data.closedBy == request.auth.uid
-        && request.resource.data.countedCash is number
-        && request.resource.data.countedCash >= 0
-        && existsAfter(cashShiftPath(request.auth.uid))
-        && getAfter(cashShiftPath(request.auth.uid)).data.status == 'closed'
-        && getAfter(cashShiftPath(request.auth.uid)).data.shiftId == shiftId
-        && getAfter(cashShiftPath(request.auth.uid)).data.cashierUid
-          == request.resource.data.cashierUid
-        && getAfter(cashShiftPath(request.auth.uid)).data.cashierName
-          == request.resource.data.cashierName
-        && getAfter(cashShiftPath(request.auth.uid)).data.openingCash
-          == request.resource.data.openingCash
-        && getAfter(cashShiftPath(request.auth.uid)).data.openedAt
-          == request.resource.data.openedAt
-        && getAfter(cashShiftPath(request.auth.uid)).data.openedBy
-          == request.resource.data.openedBy
-        && getAfter(cashShiftPath(request.auth.uid)).data.closedAt
-          == request.resource.data.closedAt
-        && getAfter(cashShiftPath(request.auth.uid)).data.closedBy
-          == request.resource.data.closedBy
-        && getAfter(cashShiftPath(request.auth.uid)).data.countedCash
-          == request.resource.data.countedCash;
-      allow update, delete: if false;
-    }
-
-    match /sales/{saleId} {
-      allow get, list: if managementRole()
-        || (activeUser() && resource.data.createdBy == request.auth.uid);
-      allow create: if activeUser()
-        && (
-          hasRole('Caja')
-          || hasRole('Administrador')
-          || hasRole('Gerente')
-        )
-        && request.resource.data.keys().hasOnly([
-          'items',
-          'total',
-          'paymentMethod',
-          'status',
-          'createdBy',
-          'createdByName',
-          'occurredAt',
-          'shiftId',
-          'amountReceived',
-          'changeDue'
-        ])
-        && request.resource.data.items is list
-        && request.resource.data.items.size() > 0
-        && request.resource.data.items.size() <= 100
-        && request.resource.data.total is number
-        && request.resource.data.total >= 0
-        && request.resource.data.paymentMethod
-          in ['Efectivo', 'Tarjeta', 'Transferencia']
-        && request.resource.data.status == 'completed'
-        && request.resource.data.createdBy == request.auth.uid
-        && request.resource.data.occurredAt == request.time
-        && (
-          managementRole()
-          || (
-            hasRole('Caja')
-            && request.resource.data.shiftId is string
-            && existsAfter(cashShiftPath(request.auth.uid))
-            && getAfter(cashShiftPath(request.auth.uid)).data.status == 'open'
-            && getAfter(cashShiftPath(request.auth.uid)).data.shiftId
-              == request.resource.data.shiftId
-            && getAfter(cashShiftPath(request.auth.uid)).data.cashierUid
-              == request.auth.uid
-            && request.resource.data.amountReceived is number
-            && request.resource.data.changeDue is number
-            && request.resource.data.changeDue >= 0
-            && (
-              (
-                request.resource.data.paymentMethod == 'Efectivo'
-                && request.resource.data.amountReceived
-                  >= request.resource.data.total
-                && request.resource.data.changeDue
-                  == request.resource.data.amountReceived
-                    - request.resource.data.total
-              )
-              || (
-                request.resource.data.paymentMethod
-                  in ['Tarjeta', 'Transferencia']
-                && request.resource.data.amountReceived
-                  == request.resource.data.total
-                && request.resource.data.changeDue == 0
-              )
-            )
-          )
-        );
-      allow update, delete: if false;
-    }
-
     match /purchases/{purchaseId} {
-      allow get, list: if managementRole() || hasRole('Pasillo');
-      allow create: if managementRole()
+      allow get, list: if managerRole();
+      allow create: if hasRole('Pasillo')
         && request.resource.data.keys().hasOnly([
+          'orderId',
+          'receiptId',
+          'supplierId',
           'productId',
           'productName',
           'sku',
           'quantity',
-          'unitCost',
-          'total',
           'supplier',
           'reference',
           'status',
@@ -663,13 +1970,815 @@ service cloud.firestore {
         && request.resource.data.productId is string
         && request.resource.data.quantity is int
         && request.resource.data.quantity > 0
-        && request.resource.data.unitCost is number
-        && request.resource.data.unitCost >= 0
-        && request.resource.data.total
-          == request.resource.data.quantity * request.resource.data.unitCost
+        && request.resource.data.productName
+          == get(productPath(request.resource.data.productId)).data.name
+        && request.resource.data.sku
+          == get(productPath(request.resource.data.productId)).data.sku
+        && request.resource.data.orderId is string
+        && request.resource.data.receiptId is string
+        && getAfter(receiptPath(request.resource.data.receiptId)).data.purchaseId
+          == purchaseId
+        && request.resource.data.supplierId is string
+        && exists(orderPath(request.resource.data.orderId))
+        && existsAfter(receiptPath(request.resource.data.receiptId))
+        && getAfter(receiptPath(request.resource.data.receiptId)).data.orderId
+          == request.resource.data.orderId
+        && getAfter(receiptPath(request.resource.data.receiptId)).data.actorUid
+          == request.auth.uid
+        && getAfter(receiptPath(request.resource.data.receiptId)).data.quantity
+          == request.resource.data.quantity
+        && exists(orderCostPath(request.resource.data.orderId))
+        && get(orderCostPath(request.resource.data.orderId)).data.orderId
+          == request.resource.data.orderId
+        && getAfter(orderPath(request.resource.data.orderId)).data.lastReceiptId
+          == request.resource.data.receiptId
+        && getAfter(orderPath(request.resource.data.orderId)).data.status
+          in ['partial', 'received']
+        && get(orderPath(request.resource.data.orderId)).data.status
+          in ['delivered', 'partial']
+        && request.resource.data.productId
+          == get(orderPath(request.resource.data.orderId)).data.productId
+        && request.resource.data.supplierId
+          == get(orderPath(request.resource.data.orderId)).data.supplierId
+        && request.resource.data.supplier
+          == get(orderPath(request.resource.data.orderId)).data.supplier
         && request.resource.data.status == 'received'
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.occurredAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /purchaseOrderCosts/{orderId} {
+      allow get, list: if managerRole();
+      allow create: if managerRole()
+        && !exists(orderCostPath(orderId))
+        && request.resource.data.keys().hasOnly([
+          'orderId',
+          'unitCost',
+          'expectedDeliveryAt',
+          'quotedByUid',
+          'quotedByName',
+          'quotedAt'
+        ])
+        && request.resource.data.orderId == orderId
+        && request.resource.data.unitCost is number
+        && request.resource.data.unitCost >= 0
+        && (
+          request.resource.data.expectedDeliveryAt == null
+          || request.resource.data.expectedDeliveryAt is timestamp
+        )
+        && request.resource.data.quotedByUid == request.auth.uid
+        && request.resource.data.quotedByName is string
+        && request.resource.data.quotedAt == request.time
+        && existsAfter(orderPath(orderId))
+        && getAfter(orderPath(orderId)).data.costSeparated == true
+        && getAfter(orderPath(orderId)).data.status
+          in [
+            'pending_approval',
+            'approved',
+            'rejected',
+            'delivered',
+            'partial',
+            'received'
+          ]
+        && (
+          request.resource.data.expectedDeliveryAt == null
+          || request.resource.data.expectedDeliveryAt > request.time
+          || getAfter(orderPath(orderId)).data.status
+            in ['approved', 'rejected', 'delivered', 'partial', 'received']
+        );
+      allow update, delete: if false;
+    }
+
+    match /stockAdjustmentRequests/{requestId} {
+      allow get, list: if managerRole();
+      allow create: if hasRole('Administrador')
+        && request.resource.data.keys().hasOnly([
+          'productId',
+          'productName',
+          'sku',
+          'beforeStock',
+          'requestedStock',
+          'reason',
+          'status',
+          'createdBy',
+          'createdByName',
+          'createdAt'
+        ])
+        && request.resource.data.productId is string
+        && exists(productPath(request.resource.data.productId))
+        && get(productPath(request.resource.data.productId)).data.active == true
+        && request.resource.data.productName
+          == get(productPath(request.resource.data.productId)).data.name
+        && request.resource.data.sku
+          == get(productPath(request.resource.data.productId)).data.sku
+        && request.resource.data.beforeStock
+          == get(productPath(request.resource.data.productId)).data.stock
+        && request.resource.data.beforeStock is int
+        && request.resource.data.requestedStock is int
+        && request.resource.data.requestedStock >= 0
+        && request.resource.data.requestedStock
+          != request.resource.data.beforeStock
+        && request.resource.data.reason is string
+        && request.resource.data.reason.size() > 0
+        && request.resource.data.reason.size() <= 500
+        && request.resource.data.status == 'pending'
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdByName is string
+        && request.resource.data.createdAt == request.time;
+      allow update: if managerRole()
+        && resource.data.status == 'pending'
+        && resource.data.createdBy != request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly([
+            'status',
+            'reviewedBy',
+            'reviewedByName',
+            'reviewReason',
+            'reviewedAt',
+            'movementId'
+          ])
+        && request.resource.data.status in ['approved', 'rejected']
+        && request.resource.data.reviewedBy == request.auth.uid
+        && request.resource.data.reviewedByName is string
+        && request.resource.data.reviewReason is string
+        && request.resource.data.reviewedAt == request.time
+        && (
+          (
+            request.resource.data.status == 'approved'
+            && request.resource.data.movementId is string
+            && existsAfter(movementPath(request.resource.data.movementId))
+            && getAfter(movementPath(request.resource.data.movementId)).data
+              .adjustmentRequestId == requestId
+            && getAfter(movementPath(request.resource.data.movementId)).data
+              .actorUid == request.auth.uid
+            && getAfter(productPath(resource.data.productId)).data.stock
+              == resource.data.requestedStock
+            && getAfter(productPath(resource.data.productId)).data.lastMovementId
+              == request.resource.data.movementId
+          )
+          || (
+            request.resource.data.status == 'rejected'
+            && request.resource.data.reviewReason.size() > 0
+            && !request.resource.data.keys().hasAny(['movementId'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /purchaseOrders/{orderId} {
+      allow get, list: if managerRole()
+        || (
+          (hasRole('Administrador') || hasRole('Pasillo'))
+          && resource.data.costSeparated == true
+          && (
+            hasRole('Administrador')
+            || resource.data.status in ['delivered', 'partial']
+          )
+        );
+      allow create: if hasRole('Administrador')
+        && request.resource.data.keys().hasOnly([
+          'orderNumber',
+          'productId',
+          'productName',
+          'sku',
+          'quantity',
+          'receivedQuantity',
+          'supplier',
+          'supplierId',
+          'reference',
+          'status',
+          'costSeparated',
+          'createdBy',
+          'createdByName',
+          'createdAt',
+          'updatedAt'
+        ])
+        && request.resource.data.orderNumber is string
+        && request.resource.data.productId is string
+        && request.resource.data.productName is string
+        && request.resource.data.sku is string
+        && exists(productPath(request.resource.data.productId))
+        && get(productPath(request.resource.data.productId)).data.active == true
+        && request.resource.data.productName
+          == get(productPath(request.resource.data.productId)).data.name
+        && request.resource.data.sku
+          == get(productPath(request.resource.data.productId)).data.sku
+        && request.resource.data.quantity is int
+        && request.resource.data.quantity > 0
+        && request.resource.data.receivedQuantity == 0
+        && request.resource.data.supplier is string
+        && request.resource.data.supplier.size() > 0
+        && request.resource.data.supplierId is string
+        && exists(/databases/$(database)/documents/suppliers/$(request.resource.data.supplierId))
+        && get(/databases/$(database)/documents/suppliers/$(request.resource.data.supplierId)).data.active == true
+        && request.resource.data.supplier
+          == get(/databases/$(database)/documents/suppliers/$(request.resource.data.supplierId)).data.name
+        && request.resource.data.reference is string
+        && request.resource.data.status == 'awaiting_quote'
+        && request.resource.data.costSeparated == true
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdByName is string
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if (
+        hasRole('Pasillo')
+        && resource.data.status in ['delivered', 'partial']
+        && orderHasNoPublicCost(resource.data)
+        && orderHasNoPublicCost(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly([
+            'receivedQuantity',
+            'lastReceiptId',
+            'receivedDeliveryDocuments',
+            'status',
+            'updatedAt'
+          ])
+        && request.resource.data.receivedQuantity is int
+        && request.resource.data.receivedQuantity > resource.data.receivedQuantity
+        && request.resource.data.receivedQuantity <= resource.data.quantity
+        && request.resource.data.lastReceiptId is string
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.status
+          == (
+            request.resource.data.receivedQuantity == resource.data.quantity
+              ? 'received'
+              : 'partial'
+          )
+        && !exists(receiptPath(request.resource.data.lastReceiptId))
+        && existsAfter(receiptPath(request.resource.data.lastReceiptId))
+        && getAfter(receiptPath(request.resource.data.lastReceiptId)).data.orderId
+          == orderId
+        && getAfter(receiptPath(request.resource.data.lastReceiptId)).data.quantity
+          == request.resource.data.receivedQuantity
+            - resource.data.receivedQuantity
+        && resource.data.get('receivedDeliveryDocuments', []) is list
+        && request.resource.data.get('receivedDeliveryDocuments', []) is list
+        && request.resource.data.get('receivedDeliveryDocuments', []).size()
+          == resource.data.get('receivedDeliveryDocuments', []).size() + 1
+        && request.resource.data.get('receivedDeliveryDocuments', [])
+          .hasAll(resource.data.get('receivedDeliveryDocuments', []))
+        && !(getAfter(
+          receiptPath(request.resource.data.lastReceiptId)
+        ).data.deliveryDocument
+          in resource.data.get('receivedDeliveryDocuments', []))
+        && getAfter(
+          receiptPath(request.resource.data.lastReceiptId)
+        ).data.deliveryDocument
+          in request.resource.data.get('receivedDeliveryDocuments', [])
+      ) || (
+        managerRole()
+        && resource.data.status in ['awaiting_quote', 'awaiting_provider']
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly([
+            'status',
+            'costSeparated',
+            'quotedUnitCost',
+            'expectedDeliveryAt',
+            'updatedAt'
+          ])
+        && request.resource.data.status in ['pending_approval', 'unavailable']
+        && request.resource.data.costSeparated == true
+        && orderHasNoPublicCost(request.resource.data)
+        && request.resource.data.updatedAt == request.time
+        && (
+          (
+            request.resource.data.status == 'pending_approval'
+            && validPrivateOrderCost(orderId)
+            && getAfter(orderCostPath(orderId)).data.quotedByUid
+              == request.auth.uid
+            && getAfter(orderCostPath(orderId)).data.quotedAt == request.time
+            && getAfter(orderCostPath(orderId)).data.expectedDeliveryAt
+              is timestamp
+            && getAfter(orderCostPath(orderId)).data.expectedDeliveryAt
+              > request.time
+          )
+          || (
+            request.resource.data.status == 'unavailable'
+            && !existsAfter(orderCostPath(orderId))
+          )
+        )
+      ) || (
+        managerRole()
+        && resource.data.status == 'pending_approval'
+        && resource.data.createdBy != request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly([
+            'status',
+            'approvedBy',
+            'approvedByName',
+            'approvalReason',
+            'approvedAt',
+            'costSeparated',
+            'quotedUnitCost',
+            'expectedDeliveryAt',
+            'updatedAt'
+          ])
+        && request.resource.data.status in ['approved', 'rejected']
+        && request.resource.data.approvedBy == request.auth.uid
+        && request.resource.data.approvedByName is string
+        && request.resource.data.approvedAt == request.time
+        && request.resource.data.costSeparated == true
+        && orderHasNoPublicCost(request.resource.data)
+        && validPrivateOrderCost(orderId)
+        && (
+          !resource.data.keys().hasAny(['quotedUnitCost'])
+          || getAfter(orderCostPath(orderId)).data.unitCost
+            == resource.data.quotedUnitCost
+        )
+        && request.resource.data.updatedAt == request.time
+      ) || (
+        managerRole()
+        && resource.data.status == 'approved'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status',
+          'deliveredMarkedBy',
+          'deliveredMarkedAt',
+          'costSeparated',
+          'quotedUnitCost',
+          'expectedDeliveryAt',
+          'updatedAt'
+        ])
+        && request.resource.data.status == 'delivered'
+        && request.resource.data.deliveredMarkedBy == request.auth.uid
+        && request.resource.data.deliveredMarkedAt == request.time
+        && request.resource.data.costSeparated == true
+        && orderHasNoPublicCost(request.resource.data)
+        && validPrivateOrderCost(orderId)
+        && (
+          !resource.data.keys().hasAny(['quotedUnitCost'])
+          || getAfter(orderCostPath(orderId)).data.unitCost
+            == resource.data.quotedUnitCost
+        )
+        && request.resource.data.updatedAt == request.time
+      ) || (
+        managerRole()
+        && resource.data.status in ['delivered', 'partial']
+        && request.resource.data.status == resource.data.status
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly([
+            'costSeparated',
+            'quotedUnitCost',
+            'expectedDeliveryAt',
+            'updatedAt'
+          ])
+        && request.resource.data.costSeparated == true
+        && orderHasNoPublicCost(request.resource.data)
+        && validPrivateOrderCost(orderId)
+        && (
+          !resource.data.keys().hasAny(['quotedUnitCost'])
+          || getAfter(orderCostPath(orderId)).data.unitCost
+            == resource.data.quotedUnitCost
+        )
+        && request.resource.data.updatedAt == request.time
+      );
+      allow delete: if false;
+    }
+
+    match /warehouseLocations/{locationId} {
+      allow get, list: if managementRole()
+        || (hasRole('Pasillo') && resource.data.active == true);
+      allow create: if hasRole('Administrador')
+        && request.resource.data.keys().hasOnly([
+          'code',
+          'name',
+          'zoneType',
+          'active',
+          'createdBy',
+          'createdAt'
+        ])
+        && request.resource.data.code == locationId
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 80
+        && request.resource.data.zoneType in ['warehouse', 'aisle']
+        && request.resource.data.active == true
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /inventoryControl/{productId} {
+      allow get, list: if managementRole() || hasRole('Pasillo');
+
+      allow create: if activeUser()
+        && request.resource.data.keys().hasOnly([
+          'productId',
+          'revision',
+          'activeReconciliationId',
+          'createdBy',
+          'createdAt',
+          'updatedBy',
+          'updatedAt',
+          'lastMovementId',
+          'lastTransferId',
+          'lastReconciliationId'
+        ])
+        && request.resource.data.productId == productId
+        && request.resource.data.revision is int
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time
+        && (
+          validInitialInventoryControl(productId)
+          || (
+            request.resource.data.activeReconciliationId == null
+            && request.resource.data.createdAt == request.time
+            && validInventoryControlOperation(productId)
+          )
+          || (
+            request.resource.data.activeReconciliationId is string
+            && validInventoryControlSubmission(productId)
+          )
+        );
+
+      allow update: if activeUser()
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly([
+            'revision',
+            'activeReconciliationId',
+            'updatedBy',
+            'updatedAt',
+            'lastMovementId',
+            'lastTransferId',
+            'lastReconciliationId'
+          ])
+        && request.resource.data.productId == productId
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time
+        && (
+          validInventoryControlOperation(productId)
+          || validInventoryControlReconciliationApproval(productId)
+          || validInventoryControlSubmission(productId)
+          || validInventoryControlRelease(productId)
+        );
+
+      allow delete: if false;
+    }
+
+    match /lotReconciliations/{reconciliationId} {
+      allow get, list: if managementRole()
+        || (
+          hasRole('Pasillo')
+          && resource.data.createdBy == request.auth.uid
+        );
+      allow create: if validLotReconciliationCreate(reconciliationId);
+      allow update: if validLotReconciliationReview(reconciliationId);
+      allow delete: if false;
+    }
+
+    match /warehouseReceipts/{receiptId} {
+      allow get, list: if managementRole()
+        || (hasRole('Pasillo') && resource.data.actorUid == request.auth.uid);
+      allow create: if hasRole('Pasillo')
+        && validWarehouseReceipt(receiptId);
+      allow update, delete: if false;
+    }
+
+    match /warehouseLotBalances/{balanceId} {
+      allow get, list: if managementRole() || hasRole('Pasillo');
+      allow create: if hasRole('Pasillo')
+        && (
+          validWarehouseReceiptLotBalance(balanceId)
+          || validWarehouseTransferLotBalance(balanceId, 0)
+        )
+        || (
+          hasRole('Administrador')
+          && validReconciliationLotBalance(balanceId)
+        );
+      allow update: if hasRole('Pasillo')
+        && validWarehouseTransferLotBalance(
+          balanceId,
+          resource.data.remainingQuantity
+        );
+      allow delete: if false;
+    }
+
+    match /warehouseStocks/{stockId} {
+      allow get, list: if managementRole() || hasRole('Pasillo');
+      allow create: if hasRole('Pasillo')
+        && !exists(
+          /databases/$(database)/documents/warehouseStocks/$(stockId)
+        )
+        && (
+          validWarehouseReceiptStock(stockId, 0, 0)
+          || validWarehouseTransferStock(stockId, 0, 0)
+        )
+        || (
+          hasRole('Administrador')
+          && validReconciliationWarehouseStock(stockId, true)
+        );
+      allow update: if (
+        hasRole('Pasillo')
+        && (
+          validWarehouseReceiptStock(
+            stockId,
+            resource.data.quantity,
+            resource.data.trackedQuantity
+          )
+          || validWarehouseTransferStock(
+            stockId,
+            resource.data.quantity,
+            resource.data.trackedQuantity
+          )
+        )
+      ) || (
+        activeUser()
+        && validUnassignedStockReduction(stockId)
+      ) || (
+        hasRole('Administrador')
+        && validReconciliationWarehouseStock(stockId, false)
+      );
+      allow delete: if false;
+    }
+
+    match /warehouseTransfers/{transferId} {
+      allow get, list: if managementRole()
+        || (
+          hasRole('Pasillo')
+          && resource.data.actorUid == request.auth.uid
+        );
+      allow create: if hasRole('Pasillo')
+        && request.resource.data.keys().hasOnly([
+          'productId',
+          'productName',
+          'sku',
+          'receiptId',
+          'sourceId',
+          'sourceType',
+          'reconciliationId',
+          'lineIndex',
+          'lotStockId',
+          'lotCode',
+          'expirationDate',
+          'quantity',
+          'fromLocationId',
+          'fromLocationCode',
+          'fromLocationName',
+          'toLocationId',
+          'toLocationCode',
+          'toLocationName',
+          'fromStockBefore',
+          'fromStockAfter',
+          'fromTrackedQuantityBefore',
+          'fromTrackedQuantityAfter',
+          'toStockBefore',
+          'toStockAfter',
+          'toTrackedQuantityBefore',
+          'toTrackedQuantityAfter',
+          'fromLotRemainingBefore',
+          'fromLotRemainingAfter',
+          'toLotRemainingBefore',
+          'toLotRemainingAfter',
+          'actorUid',
+          'actorName',
+          'actorRole',
+          'createdAt'
+        ])
+        && request.resource.data.quantity is int
+        && request.resource.data.quantity > 0
+        && request.resource.data.fromLocationId
+          != request.resource.data.toLocationId
+        && request.resource.data.fromStockBefore is int
+        && request.resource.data.fromStockBefore >= 0
+        && request.resource.data.fromStockBefore
+          >= request.resource.data.quantity
+        && request.resource.data.fromStockAfter is int
+        && request.resource.data.fromStockAfter
+          == request.resource.data.fromStockBefore
+            - request.resource.data.quantity
+        && request.resource.data.fromTrackedQuantityBefore is int
+        && request.resource.data.fromTrackedQuantityBefore
+          <= request.resource.data.fromStockBefore
+        && request.resource.data.fromTrackedQuantityBefore
+          >= request.resource.data.quantity
+        && request.resource.data.fromTrackedQuantityAfter is int
+        && request.resource.data.fromTrackedQuantityAfter
+          == request.resource.data.fromTrackedQuantityBefore
+            - request.resource.data.quantity
+        && request.resource.data.toStockBefore is int
+        && request.resource.data.toStockBefore >= 0
+        && request.resource.data.toStockAfter is int
+        && request.resource.data.toStockAfter
+          == request.resource.data.toStockBefore
+            + request.resource.data.quantity
+        && request.resource.data.toTrackedQuantityBefore is int
+        && request.resource.data.toTrackedQuantityBefore >= 0
+        && request.resource.data.toTrackedQuantityBefore
+          <= request.resource.data.toStockBefore
+        && request.resource.data.toTrackedQuantityAfter is int
+        && request.resource.data.toTrackedQuantityAfter
+          == request.resource.data.toTrackedQuantityBefore
+            + request.resource.data.quantity
+        && request.resource.data.sourceId is string
+        && request.resource.data.sourceType
+          in ['receipt', 'reconciliation']
+        && request.resource.data.lotCode is string
+        && (
+          request.resource.data.expirationDate == null
+          || request.resource.data.expirationDate is timestamp
+        )
+        && request.resource.data.lotStockId
+          == request.resource.data.sourceId + '__'
+            + request.resource.data.fromLocationId
+        && validWarehouseTransferSource(request.resource.data)
+        && request.resource.data.fromLotRemainingBefore is int
+        && request.resource.data.fromLotRemainingBefore
+          >= request.resource.data.quantity
+        && request.resource.data.fromLotRemainingAfter
+          == request.resource.data.fromLotRemainingBefore
+            - request.resource.data.quantity
+        && request.resource.data.toLotRemainingBefore is int
+        && request.resource.data.toLotRemainingBefore >= 0
+        && request.resource.data.toLotRemainingAfter
+          == request.resource.data.toLotRemainingBefore
+            + request.resource.data.quantity
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.actorName is string
+        && request.resource.data.actorRole == 'Pasillo'
+        && request.resource.data.createdAt == request.time
+        && validInventoryControlAdvance(
+          request.resource.data.productId,
+          transferId,
+          'lastTransferId'
+        )
+        && exists(productPath(request.resource.data.productId))
+        && get(productPath(request.resource.data.productId)).data.active == true
+        && exists(locationPath(request.resource.data.fromLocationId))
+        && exists(locationPath(request.resource.data.toLocationId))
+        && get(locationPath(request.resource.data.fromLocationId)).data.active
+        && get(locationPath(request.resource.data.fromLocationId)).data.zoneType
+          == 'warehouse'
+        && get(locationPath(request.resource.data.toLocationId)).data.active
+        && get(locationPath(request.resource.data.toLocationId)).data.zoneType
+          == 'aisle'
+        && request.resource.data.fromLocationCode
+          == get(locationPath(request.resource.data.fromLocationId)).data.code
+        && request.resource.data.fromLocationName
+          == get(locationPath(request.resource.data.fromLocationId)).data.name
+        && request.resource.data.toLocationCode
+          == get(locationPath(request.resource.data.toLocationId)).data.code
+        && request.resource.data.toLocationName
+          == get(locationPath(request.resource.data.toLocationId)).data.name
+        && exists(
+          warehouseStockPath(
+            request.resource.data.fromLocationId,
+            request.resource.data.productId
+          )
+        )
+        && get(
+          warehouseStockPath(
+            request.resource.data.fromLocationId,
+            request.resource.data.productId
+          )
+        ).data.quantity == request.resource.data.fromStockBefore
+        && get(
+          warehouseStockPath(
+            request.resource.data.fromLocationId,
+            request.resource.data.productId
+          )
+        ).data.trackedQuantity
+          == request.resource.data.fromTrackedQuantityBefore
+        && exists(
+          warehouseLotBalancePath(
+            request.resource.data.sourceId,
+            request.resource.data.fromLocationId
+          )
+        )
+        && get(
+          warehouseLotBalancePath(
+            request.resource.data.sourceId,
+            request.resource.data.fromLocationId
+          )
+        ).data.remainingQuantity
+          == request.resource.data.fromLotRemainingBefore
+        && get(
+          warehouseLotBalancePath(
+            request.resource.data.sourceId,
+            request.resource.data.fromLocationId
+          )
+        ).data.lastTransferId
+          != transferId
+        && (
+          (
+            !exists(
+              warehouseStockPath(
+                request.resource.data.toLocationId,
+                request.resource.data.productId
+              )
+            )
+            && request.resource.data.toStockBefore == 0
+            && request.resource.data.toTrackedQuantityBefore == 0
+          )
+          || (
+            exists(
+              warehouseStockPath(
+                request.resource.data.toLocationId,
+                request.resource.data.productId
+              )
+            )
+            && get(
+              warehouseStockPath(
+                request.resource.data.toLocationId,
+                request.resource.data.productId
+              )
+            ).data.quantity == request.resource.data.toStockBefore
+            && get(
+              warehouseStockPath(
+                request.resource.data.toLocationId,
+                request.resource.data.productId
+              )
+            ).data.trackedQuantity
+              == request.resource.data.toTrackedQuantityBefore
+          )
+        )
+        && (
+          !exists(
+            warehouseLotBalancePath(
+              request.resource.data.sourceId,
+              request.resource.data.toLocationId
+            )
+          )
+          && request.resource.data.toLotRemainingBefore == 0
+          || (
+            exists(
+              warehouseLotBalancePath(
+                request.resource.data.sourceId,
+                request.resource.data.toLocationId
+              )
+            )
+            && get(
+              warehouseLotBalancePath(
+                request.resource.data.sourceId,
+                request.resource.data.toLocationId
+              )
+            ).data.remainingQuantity
+              == request.resource.data.toLotRemainingBefore
+          )
+        )
+        && existsAfter(
+          warehouseStockPath(
+            request.resource.data.fromLocationId,
+            request.resource.data.productId
+          )
+        )
+        && getAfter(
+          warehouseStockPath(
+            request.resource.data.fromLocationId,
+            request.resource.data.productId
+          )
+        ).data.quantity == request.resource.data.fromStockAfter
+        && getAfter(
+          warehouseStockPath(
+            request.resource.data.fromLocationId,
+            request.resource.data.productId
+          )
+        ).data.trackedQuantity
+          == request.resource.data.fromTrackedQuantityAfter
+        && getAfter(
+          warehouseLotBalancePath(
+            request.resource.data.sourceId,
+            request.resource.data.fromLocationId
+          )
+        ).data.remainingQuantity
+          == request.resource.data.fromLotRemainingAfter
+        && getAfter(
+          warehouseLotBalancePath(
+            request.resource.data.receiptId,
+            request.resource.data.fromLocationId
+          )
+        ).data.lastTransferId == transferId
+        && existsAfter(
+          warehouseStockPath(
+            request.resource.data.toLocationId,
+            request.resource.data.productId
+          )
+        )
+        && getAfter(
+          warehouseStockPath(
+            request.resource.data.toLocationId,
+            request.resource.data.productId
+          )
+        ).data.quantity == request.resource.data.toStockAfter
+        && getAfter(
+          warehouseStockPath(
+            request.resource.data.toLocationId,
+            request.resource.data.productId
+          )
+        ).data.trackedQuantity
+          == request.resource.data.toTrackedQuantityAfter
+        && getAfter(
+          warehouseLotBalancePath(
+            request.resource.data.sourceId,
+            request.resource.data.toLocationId
+          )
+        ).data.remainingQuantity
+          == request.resource.data.toLotRemainingAfter
+        && getAfter(
+          warehouseLotBalancePath(
+            request.resource.data.receiptId,
+            request.resource.data.toLocationId
+          )
+        ).data.lastTransferId == transferId;
       allow update, delete: if false;
     }
 

@@ -15,48 +15,44 @@
       ]
     },
     {
-      "collectionGroup": "sales",
+      "collectionGroup": "warehouseTransfers",
       "queryScope": "COLLECTION",
       "fields": [
         {
-          "fieldPath": "createdBy",
+          "fieldPath": "actorUid",
           "order": "ASCENDING"
         },
         {
-          "fieldPath": "occurredAt",
+          "fieldPath": "createdAt",
           "order": "DESCENDING"
         }
       ]
     },
     {
-      "collectionGroup": "sales",
+      "collectionGroup": "purchaseOrders",
       "queryScope": "COLLECTION",
       "fields": [
         {
-          "fieldPath": "createdBy",
+          "fieldPath": "costSeparated",
           "order": "ASCENDING"
         },
         {
-          "fieldPath": "shiftId",
+          "fieldPath": "status",
           "order": "ASCENDING"
-        },
-        {
-          "fieldPath": "occurredAt",
-          "order": "DESCENDING"
         }
       ]
     },
     {
-      "collectionGroup": "cashShiftHistory",
+      "collectionGroup": "warehouseLotBalances",
       "queryScope": "COLLECTION",
       "fields": [
         {
-          "fieldPath": "cashierUid",
+          "fieldPath": "productId",
           "order": "ASCENDING"
         },
         {
-          "fieldPath": "closedAt",
-          "order": "DESCENDING"
+          "fieldPath": "locationId",
+          "order": "ASCENDING"
         }
       ]
     }

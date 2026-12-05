@@ -40,6 +40,7 @@ migrate_working_dir/
 *.local
 firebase-debug.log
 firebase-debug.*.log
+.firebase/
 service-account*.json
 *serviceAccount*.json
 GoogleService-Info.plist
@@ -47,7 +48,7 @@ GoogleService-Info.plist
 # Add this file separately only if the project policy requires it.
 /android/app/google-services.json
 
-# Node.js dependencies for Firebase Functions
+# Local dependency directories
 **/node_modules/
 
 # Symbolication related

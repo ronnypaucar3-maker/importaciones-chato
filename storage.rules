@@ -2,7 +2,7 @@ rules_version = '2';
 
 service firebase.storage {
   match /b/{bucket}/o {
-    function activeManager() {
+    function activeUser() {
       return request.auth != null
         && firestore.exists(
           /databases/(default)/documents/users/$(request.auth.uid)
@@ -12,12 +12,24 @@ service firebase.storage {
         ).data.active == true
         && firestore.get(
           /databases/(default)/documents/users/$(request.auth.uid)
-        ).data.role in ['Administrador', 'Gerente'];
+        ).data.get('deleted', false) == false
+        && firestore.get(
+          /databases/(default)/documents/users/$(request.auth.uid)
+        ).data.role
+          in ['Administrador', 'Gerente General', 'Gerente', 'Caja', 'Pasillo'];
+    }
+
+    function activeAdministrator() {
+      return activeUser()
+        && firestore.get(
+          /databases/(default)/documents/users/$(request.auth.uid)
+        ).data.role
+          == 'Administrador';
     }
 
     match /product_images/{imageFile} {
-      allow read: if request.auth != null;
-      allow write: if activeManager()
+      allow read: if activeUser();
+      allow write: if activeAdministrator()
                    && request.resource.size < 10 * 1024 * 1024
                    && request.resource.contentType.matches('image/.*');
     }
