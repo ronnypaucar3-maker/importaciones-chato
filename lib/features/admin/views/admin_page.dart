@@ -3,6 +3,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../../core/constants/app_assets.dart';
+import '../../../core/theme/app_theme_controller.dart';
+import '../../../core/widgets/theme_mode_selector.dart';
 import '../controllers/admin_controller.dart';
 import '../models/account_audit_event.dart';
 import '../models/managed_account.dart';
@@ -91,6 +93,10 @@ class _AdminPageState extends State<AdminPage> {
                   ),
             title: _Brand(compact: compact),
             actions: [
+              ThemeModeSelector(
+                controller: appThemeController,
+                iconColor: const Color(0xFFD0E4DC),
+              ),
               StreamBuilder<int>(
                 stream: widget.unreadCountStream,
                 builder: (context, snapshot) {

@@ -9,6 +9,8 @@ import 'package:image_picker/image_picker.dart';
 
 import '../../../core/controllers/auth_controller.dart';
 import '../../../core/constants/app_assets.dart';
+import '../../../core/theme/app_theme_controller.dart';
+import '../../../core/widgets/theme_mode_selector.dart';
 import '../../../core/models/product.dart';
 import '../../../core/models/user_roles.dart';
 import '../../admin/controllers/admin_controller.dart';
@@ -203,6 +205,10 @@ class _OperationsPageState extends State<OperationsPage> {
                     ),
               title: _Brand(compact: compact),
               actions: [
+                ThemeModeSelector(
+                  controller: appThemeController,
+                  iconColor: const Color(0xFFD0E4DC),
+                ),
                 if (_isManager || widget.role == 'Caja')
                   StreamBuilder<int>(
                     stream: _notificationService.watchUnreadCount(),

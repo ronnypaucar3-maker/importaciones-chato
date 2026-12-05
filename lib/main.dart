@@ -8,12 +8,14 @@ import 'core/controllers/session_controller.dart';
 import 'core/models/user_profile.dart';
 import 'core/services/user_profile_service.dart';
 import 'core/theme/app_theme.dart';
+import 'core/theme/app_theme_controller.dart';
 import 'core/widgets/loading_page.dart';
 import 'features/auth/views/login_page.dart';
 import 'features/operations/views/operations_page.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await appThemeController.load();
   runApp(const ImportacionesChatoApp());
 }
 
@@ -24,12 +26,17 @@ class ImportacionesChatoApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Importaciones Chato',
-      debugShowCheckedModeBanner: false,
-      theme: buildAppTheme(),
-      home: FirebaseBootstrap(
-        firebaseConfiguredOverride: firebaseConfiguredOverride,
+    return AnimatedBuilder(
+      animation: appThemeController,
+      builder: (context, _) => MaterialApp(
+        title: 'Importaciones Chato',
+        debugShowCheckedModeBanner: false,
+        theme: buildAppTheme(),
+        darkTheme: buildDarkAppTheme(),
+        themeMode: appThemeController.themeMode,
+        home: FirebaseBootstrap(
+          firebaseConfiguredOverride: firebaseConfiguredOverride,
+        ),
       ),
     );
   }

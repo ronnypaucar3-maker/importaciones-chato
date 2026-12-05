@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 import '../constants/app_assets.dart';
+import '../theme/app_theme_controller.dart';
+import 'theme_mode_selector.dart';
 
 String firebaseConfigurationPendingMessage({bool isWeb = kIsWeb}) {
   return isWeb
@@ -53,6 +55,10 @@ class AuthPageHeader extends StatelessWidget {
                 fontWeight: FontWeight.w700,
               ),
             ),
+          ),
+          ThemeModeSelector(
+            controller: appThemeController,
+            iconColor: const Color(0xFFD0E4DC),
           ),
           if (showSecurityIcon) const SizedBox(width: 8),
           if (showSecurityIcon)
