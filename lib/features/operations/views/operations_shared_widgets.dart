@@ -14,17 +14,10 @@ class _Brand extends StatelessWidget {
           width: compact ? 36 : 42,
           height: compact ? 36 : 42,
           alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: _gold,
+          decoration: BoxDecoration(borderRadius: BorderRadius.circular(9)),
+          child: ClipRRect(
             borderRadius: BorderRadius.circular(9),
-          ),
-          child: const Text(
-            'CH',
-            style: TextStyle(
-              color: _forest,
-              fontWeight: FontWeight.w900,
-              fontSize: 17,
-            ),
+            child: Image.asset(AppAssets.companyLogo, fit: BoxFit.cover),
           ),
         ),
         const SizedBox(width: 9),
@@ -365,8 +358,7 @@ class _ProductLotBreakdownPanel extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(56, 0, 16, 16),
         child: _ErrorCard(
           message:
-              breakdown.issue ??
-              'Los saldos del producto necesitan revisión.',
+              breakdown.issue ?? 'Los saldos del producto necesitan revisión.',
         ),
       );
     }
@@ -400,7 +392,9 @@ class _ProductLotBreakdownPanel extends StatelessWidget {
               (lot) => ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.qr_code_2_outlined),
-                title: Text('Lote ${lot.lotCode} · ${lot.remainingQuantity} u.'),
+                title: Text(
+                  'Lote ${lot.lotCode} · ${lot.remainingQuantity} u.',
+                ),
                 subtitle: Text(
                   '${lot.expirationDate == null ? 'Vencimiento no registrado' : 'Vence ${_dateOnly(lot.expirationDate!)}'} · '
                   '${lot.locationCode} · ${lot.locationName}',

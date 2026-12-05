@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../../core/controllers/auth_controller.dart';
+import '../../../core/constants/app_assets.dart';
 import '../../../core/models/product.dart';
 import '../../../core/models/user_roles.dart';
 import '../../admin/controllers/admin_controller.dart';

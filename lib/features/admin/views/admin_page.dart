@@ -2,6 +2,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../../../core/constants/app_assets.dart';
 import '../controllers/admin_controller.dart';
 import '../models/account_audit_event.dart';
 import '../models/managed_account.dart';

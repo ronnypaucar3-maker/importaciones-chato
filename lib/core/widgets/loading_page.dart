@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../constants/app_assets.dart';
+
 class AppLoadingPage extends StatelessWidget {
   const AppLoadingPage({
     this.message = 'Preparando tu espacio de trabajo...',
@@ -39,7 +41,6 @@ class AppLoadingPage extends StatelessWidget {
                       height: 78,
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
-                        color: yellow,
                         borderRadius: BorderRadius.circular(22),
                         boxShadow: const [
                           BoxShadow(
@@ -49,13 +50,11 @@ class AppLoadingPage extends StatelessWidget {
                           ),
                         ],
                       ),
-                      child: const Text(
-                        'CH',
-                        style: TextStyle(
-                          color: forest,
-                          fontSize: 30,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: -1.5,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(22),
+                        child: Image.asset(
+                          AppAssets.companyLogo,
+                          fit: BoxFit.cover,
                         ),
                       ),
                     ),

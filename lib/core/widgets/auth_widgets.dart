@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
+import '../constants/app_assets.dart';
+
 String firebaseConfigurationPendingMessage({bool isWeb = kIsWeb}) {
   return isWeb
       ? 'Configuración pendiente · falta configurar Firebase para el sitio web; la app móvil conserva su configuración.'
@@ -32,17 +34,10 @@ class AuthPageHeader extends StatelessWidget {
             width: 38,
             height: 38,
             alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: const Color(0xFFF7CB4A),
+            decoration: BoxDecoration(borderRadius: BorderRadius.circular(9)),
+            child: ClipRRect(
               borderRadius: BorderRadius.circular(9),
-            ),
-            child: const Text(
-              'CH',
-              style: TextStyle(
-                color: Color(0xFF07382D),
-                fontSize: 17,
-                fontWeight: FontWeight.w900,
-              ),
+              child: Image.asset(AppAssets.companyLogo, fit: BoxFit.cover),
             ),
           ),
           const SizedBox(width: 10),

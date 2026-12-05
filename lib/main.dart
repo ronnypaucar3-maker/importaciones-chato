@@ -7,6 +7,7 @@ import 'core/config/firebase_config.dart';
 import 'core/controllers/session_controller.dart';
 import 'core/models/user_profile.dart';
 import 'core/services/user_profile_service.dart';
+import 'core/theme/app_theme.dart';
 import 'core/widgets/loading_page.dart';
 import 'features/auth/views/login_page.dart';
 import 'features/operations/views/operations_page.dart';
@@ -23,90 +24,10 @@ class ImportacionesChatoApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const forest = Color(0xFF07382D);
-    const green = Color(0xFF07835F);
-
     return MaterialApp(
       title: 'Importaciones Chato',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        scaffoldBackgroundColor: const Color(0xFFF2F6F4),
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: green,
-          primary: green,
-          surface: Colors.white,
-        ),
-        appBarTheme: const AppBarTheme(
-          backgroundColor: forest,
-          foregroundColor: Colors.white,
-          elevation: 0,
-        ),
-        cardTheme: CardThemeData(
-          color: Colors.white,
-          elevation: 1,
-          shadowColor: const Color(0x1407382D),
-          shape: RoundedRectangleBorder(
-            side: const BorderSide(color: Color(0xFFDCE7E1)),
-            borderRadius: BorderRadius.circular(16),
-          ),
-        ),
-        inputDecorationTheme: InputDecorationTheme(
-          filled: true,
-          fillColor: Colors.white,
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(10),
-            borderSide: const BorderSide(color: Color(0xFFDCE7E1)),
-          ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(10),
-            borderSide: const BorderSide(color: Color(0xFFDCE7E1)),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(10),
-            borderSide: const BorderSide(color: green, width: 1.5),
-          ),
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 14,
-            vertical: 13,
-          ),
-        ),
-        filledButtonTheme: FilledButtonThemeData(
-          style: FilledButton.styleFrom(
-            backgroundColor: green,
-            foregroundColor: Colors.white,
-            minimumSize: const Size(48, 48),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-            ),
-          ),
-        ),
-        navigationBarTheme: NavigationBarThemeData(
-          height: 68,
-          backgroundColor: Colors.white,
-          indicatorColor: const Color(0xFFDDF1E8),
-          labelTextStyle: WidgetStateProperty.resolveWith(
-            (states) => TextStyle(
-              color: states.contains(WidgetState.selected) ? green : forest,
-              fontSize: 12,
-              fontWeight: states.contains(WidgetState.selected)
-                  ? FontWeight.w700
-                  : FontWeight.w500,
-            ),
-          ),
-        ),
-        dialogTheme: DialogThemeData(
-          backgroundColor: Colors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-          ),
-        ),
-        snackBarTheme: const SnackBarThemeData(
-          behavior: SnackBarBehavior.floating,
-          backgroundColor: forest,
-          contentTextStyle: TextStyle(color: Colors.white),
-        ),
-      ),
+      theme: buildAppTheme(),
       home: FirebaseBootstrap(
         firebaseConfiguredOverride: firebaseConfiguredOverride,
       ),

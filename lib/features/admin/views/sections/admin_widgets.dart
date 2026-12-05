@@ -450,17 +450,10 @@ class _Brand extends StatelessWidget {
           width: 34,
           height: 34,
           alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: const Color(0xFFF7CB4A),
+          decoration: BoxDecoration(borderRadius: BorderRadius.circular(9)),
+          child: ClipRRect(
             borderRadius: BorderRadius.circular(9),
-          ),
-          child: const Text(
-            'CH',
-            style: TextStyle(
-              color: _forest,
-              fontSize: 16,
-              fontWeight: FontWeight.w900,
-            ),
+            child: Image.asset(AppAssets.companyLogo, fit: BoxFit.cover),
           ),
         ),
         const SizedBox(width: 10),
